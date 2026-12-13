@@ -1,0 +1,5 @@
+/target/
+*.old
+*.new
+Thumbs.db
+desktop.ini
