@@ -228,6 +228,18 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         (Lang::En, "center_btn") => "Center",
         (Lang::Uk, "center_btn") => "У центр",
 
+        (Lang::Ru, "set_support") => "Поддержка",
+        (Lang::En, "set_support") => "Support",
+        (Lang::Uk, "set_support") => "Підтримка",
+
+        (Lang::Ru, "copy_card") => "Карта · Копир.",
+        (Lang::En, "copy_card") => "Card · Copy",
+        (Lang::Uk, "copy_card") => "Картка · Копіюв.",
+
+        (Lang::Ru, "toast_card_copied") => "Номер карты скопирован",
+        (Lang::En, "toast_card_copied") => "Card number copied",
+        (Lang::Uk, "toast_card_copied") => "Номер картки скопійовано",
+
         (Lang::Ru, "on") => "Вкл",
         (Lang::En, "on") => "On",
         (Lang::Uk, "on") => "Увімк",

@@ -171,6 +171,9 @@ pub enum ActionTarget {
     ToggleAutoUpdate,
     CheckUpdatesNow,
     CenterIsland,
+    OpenPatreon,
+    OpenMonobank,
+    CopyMonoCard,
 }
 
 const ZONE_PRESETS: &[(&str, i32)] = &[
@@ -379,7 +382,7 @@ impl AppState {
                         TimeSubTab::WorldClock => 286.0,
                     },
                     ActiveTab::Clipboard => 256.0,
-                    ActiveTab::Settings => 278.0,
+                    ActiveTab::Settings => 316.0,
                 };
                 self.motion.height.set_target(target_h);
                 if self.active_tab == ActiveTab::Search {
@@ -2459,6 +2462,58 @@ impl AppState {
         )?;
         self.hit_zones.push((chk_btn, ActionTarget::CheckUpdatesNow));
         self.hit_zones.push((ctr_btn, ActionTarget::CenterIsland));
+
+        // Row 5: Support / Donations
+        let r5_y = pill.y + 238.0;
+        draw_text_aligned(
+            ctx,
+            &glass.dwrite,
+            &glass.formats.pill_secondary,
+            tr(lang, "set_support"),
+            Rect {
+                x: x0,
+                y: r5_y,
+                w: 110.0,
+                h: 28.0,
+            },
+            pal.ink_secondary,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        )?;
+        let sup_items = [
+            ("Patreon", 112.0f32, ActionTarget::OpenPatreon),
+            ("Monobank", 122.0f32, ActionTarget::OpenMonobank),
+            (tr(lang, "copy_card"), 144.0f32, ActionTarget::CopyMonoCard),
+        ];
+        let mut sx = x0 + 116.0;
+        for (lbl, bw, target) in sup_items {
+            let sr = Rect {
+                x: sx,
+                y: r5_y,
+                w: bw,
+                h: 28.0,
+            };
+            unsafe {
+                ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: sr.d2d(),
+                        radiusX: 8.0,
+                        radiusY: 8.0,
+                    },
+                    &chip_bg,
+                );
+            }
+            draw_text_aligned(
+                ctx,
+                &glass.dwrite,
+                &glass.formats.badge,
+                lbl,
+                sr,
+                pal.ink_primary,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            )?;
+            self.hit_zones.push((sr, target));
+            sx += bw + 8.0;
+        }
 
         draw_text_aligned(
             ctx,

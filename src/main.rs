@@ -844,6 +844,22 @@ fn handle_click(rt: &mut AppRuntime, target: ActionTarget, dip_x: f32) {
         ActionTarget::CenterIsland => {
             rt.state.center_island();
         }
+        ActionTarget::OpenPatreon => {
+            crate::indexer::open_path("https://www.patreon.com/c/grassisland");
+        }
+        ActionTarget::OpenMonobank => {
+            crate::indexer::open_path("https://send.monobank.ua/jar/JyuX1kbDe");
+        }
+        ActionTarget::CopyMonoCard => {
+            if rt
+                .state
+                .clipboard
+                .copy_to_clipboard(rt.state.hwnd, "4874100033500144")
+            {
+                rt.state
+                    .show_toast(tr(rt.state.config.lang, "toast_card_copied"));
+            }
+        }
         ActionTarget::None => {}
     }
 }
