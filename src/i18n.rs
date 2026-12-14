@@ -240,6 +240,26 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         (Lang::En, "toast_card_copied") => "Card number copied",
         (Lang::Uk, "toast_card_copied") => "Номер картки скопійовано",
 
+        (Lang::Ru, "alert_active") => "Тревога",
+        (Lang::En, "alert_active") => "Alert",
+        (Lang::Uk, "alert_active") => "Тривога",
+
+        (Lang::Ru, "alert_clear") => "Тихо",
+        (Lang::En, "alert_clear") => "Clear",
+        (Lang::Uk, "alert_clear") => "Тихо",
+
+        (Lang::Ru, "alert_loading") => "...",
+        (Lang::En, "alert_loading") => "...",
+        (Lang::Uk, "alert_loading") => "...",
+
+        (Lang::Ru, "alert_error") => "Офлайн",
+        (Lang::En, "alert_error") => "Offline",
+        (Lang::Uk, "alert_error") => "Офлайн",
+
+        (Lang::Ru, "set_alert_city") => "Тревога",
+        (Lang::En, "set_alert_city") => "Air alert",
+        (Lang::Uk, "set_alert_city") => "Тривога",
+
         (Lang::Ru, "on") => "Вкл",
         (Lang::En, "on") => "On",
         (Lang::Uk, "on") => "Увімк",

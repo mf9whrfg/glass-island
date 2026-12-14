@@ -161,7 +161,7 @@ pub fn is_newer_version(remote: &str, local: &str) -> bool {
     parse(remote) > parse(local)
 }
 
-fn http_get(url: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn http_get(url: &str) -> Result<Vec<u8>, String> {
     let url_w: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
     let mut host_buf = vec![0u16; 256];
     let mut path_buf = vec![0u16; 1024];

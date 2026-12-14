@@ -27,6 +27,7 @@ use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
+use crate::alerts::{AlertMonitor, AlertStatus, UKRAINE_REGIONS};
 use crate::audio::{AudioController, VolumeState};
 use crate::calc;
 use crate::clipboard::ClipboardHistory;
@@ -174,6 +175,9 @@ pub enum ActionTarget {
     OpenPatreon,
     OpenMonobank,
     CopyMonoCard,
+    AlertPrevCity,
+    AlertNextCity,
+    AlertSelectCity(usize),
 }
 
 const ZONE_PRESETS: &[(&str, i32)] = &[
@@ -224,6 +228,7 @@ pub struct AppState {
     pub timer: TimerState,
     pub stopwatch: StopwatchState,
     pub updater: AutoUpdater,
+    pub alerts: AlertMonitor,
 
     pub hit_zones: Vec<(Rect, ActionTarget)>,
     pub vol_track_rect: Option<Rect>,
@@ -242,6 +247,11 @@ impl AppState {
         if config.auto_update && !config.update_url.trim().is_empty() {
             updater.check_now(config.update_url.clone(), false);
         }
+
+        let alerts = AlertMonitor::new(
+            config.lang == Lang::Uk,
+            &config.alert_region,
+        );
 
         let mut me = Self {
             hwnd,
@@ -277,6 +287,7 @@ impl AppState {
             timer: TimerState::new(),
             stopwatch: StopwatchState::new(),
             updater,
+            alerts,
             hit_zones: Vec::new(),
             vol_track_rect: None,
             should_quit: false,
@@ -338,16 +349,23 @@ impl AppState {
             IslandMode::Collapsed => {
                 self.motion.expand_alpha.set_target(0.0);
                 self.motion.top_y.set_target(8.0);
+                let uk = self.config.lang == Lang::Uk;
                 if hud_active {
                     self.motion.width.set_target(280.0);
                     self.motion.height.set_target(38.0);
                     self.motion.radius.set_target(19.0);
                 } else if self.hovered {
-                    self.motion.width.set_target(256.0);
+                    self.motion.width.set_target(if uk { 326.0 } else { 256.0 });
                     self.motion.height.set_target(38.0);
                     self.motion.radius.set_target(19.0);
                 } else {
-                    let target_w = if self.media_info.has_session && self.media_info.is_playing {
+                    let target_w = if uk {
+                        if self.media_info.has_session && self.media_info.is_playing {
+                            336.0
+                        } else {
+                            304.0
+                        }
+                    } else if self.media_info.has_session && self.media_info.is_playing {
                         260.0
                     } else {
                         232.0
@@ -382,7 +400,13 @@ impl AppState {
                         TimeSubTab::WorldClock => 286.0,
                     },
                     ActiveTab::Clipboard => 256.0,
-                    ActiveTab::Settings => 316.0,
+                    ActiveTab::Settings => {
+                        if self.config.lang == Lang::Uk {
+                            354.0
+                        } else {
+                            316.0
+                        }
+                    }
                 };
                 self.motion.height.set_target(target_h);
                 if self.active_tab == ActiveTab::Search {
@@ -616,6 +640,10 @@ impl AppState {
             self.updater.check_now(self.config.update_url.clone(), false);
         }
 
+        if self.config.lang == Lang::Uk && self.alerts.refresh_cache() {
+            needs_redraw = true;
+        }
+
         if (self.media_info.has_session && self.media_info.is_playing)
             || (self.mode == IslandMode::Expanded && self.active_tab == ActiveTab::Search)
             || self.stopwatch.running
@@ -775,6 +803,12 @@ impl AppState {
         let left_x = pill.x + 14.0;
         let cy = pill.y + pill.h * 0.5;
         let t = self.start_time.elapsed().as_secs_f32();
+        let uk_alerts = self.config.lang == Lang::Uk;
+        let track_max_w = if uk_alerts {
+            (pill.w * 0.5 - 64.0 - 20.0).max(46.0)
+        } else {
+            pill.w - 110.0
+        };
 
         if self.media_info.has_session && self.media_info.is_playing {
             draw_equalizer(ctx, left_x, cy, t, true, pal.status_ok)?;
@@ -786,7 +820,7 @@ impl AppState {
                 Rect {
                     x: left_x + 20.0,
                     y: pill.y,
-                    w: pill.w - 110.0,
+                    w: track_max_w,
                     h: pill.h,
                 },
                 pal.ink_primary,
@@ -802,11 +836,103 @@ impl AppState {
                 Rect {
                     x: left_x,
                     y: pill.y,
-                    w: 56.0,
+                    w: 52.0,
                     h: pill.h,
                 },
                 pal.ink_primary,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?;
+        }
+
+        if uk_alerts {
+            let badge_w = 92.0f32;
+            let badge_h = 22.0f32;
+            let badge = Rect {
+                x: pill.x + (pill.w - badge_w) * 0.5,
+                y: pill.y + (pill.h - badge_h) * 0.5,
+                w: badge_w,
+                h: badge_h,
+            };
+            let is_light = self.config.theme == ThemeId::Frost;
+            let (bg_col, dot_col, txt_col, txt_key) = match self.alerts.snapshot.status {
+                AlertStatus::Active => (
+                    theme::c(0.92, 0.24, 0.24, if is_light { 0.18 } else { 0.26 }),
+                    theme::c(0.94, 0.27, 0.27, 1.0),
+                    if is_light {
+                        theme::c(0.72, 0.10, 0.10, 1.0)
+                    } else {
+                        theme::c(0.99, 0.65, 0.65, 1.0)
+                    },
+                    "alert_active",
+                ),
+                AlertStatus::Clear => (
+                    pal.chip_bg,
+                    pal.status_ok,
+                    pal.ink_primary,
+                    "alert_clear",
+                ),
+                AlertStatus::Loading => (
+                    pal.chip_bg,
+                    pal.ink_secondary,
+                    pal.ink_secondary,
+                    "alert_loading",
+                ),
+                AlertStatus::Error => (
+                    pal.chip_bg,
+                    pal.status_warn,
+                    pal.status_warn,
+                    "alert_error",
+                ),
+            };
+            let bg_brush = solid_brush(ctx, bg_col)?;
+            let dot_brush = solid_brush(ctx, dot_col)?;
+            unsafe {
+                ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: badge.d2d(),
+                        radiusX: 11.0,
+                        radiusY: 11.0,
+                    },
+                    &bg_brush,
+                );
+                if self.alerts.snapshot.status == AlertStatus::Active {
+                    let border_brush = solid_brush(ctx, theme::c(0.94, 0.27, 0.27, 0.45))?;
+                    ctx.DrawRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: badge.d2d(),
+                            radiusX: 11.0,
+                            radiusY: 11.0,
+                        },
+                        &border_brush,
+                        1.0,
+                        None,
+                    );
+                }
+                ctx.FillEllipse(
+                    &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+                        point: D2D_POINT_2F {
+                            x: badge.x + 12.0,
+                            y: cy,
+                        },
+                        radiusX: 3.3,
+                        radiusY: 3.3,
+                    },
+                    &dot_brush,
+                );
+            }
+            draw_text_aligned(
+                ctx,
+                &glass.dwrite,
+                &glass.formats.badge,
+                tr(self.config.lang, txt_key),
+                Rect {
+                    x: badge.x + 18.0,
+                    y: badge.y,
+                    w: badge.w - 22.0,
+                    h: badge.h,
+                },
+                txt_col,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
             )?;
         }
 
@@ -1124,10 +1250,29 @@ impl AppState {
             Some(p) => format!("{} {}%", tr(lang, "bat"), p),
             None => tr(lang, "desktop_ac").to_string(),
         };
-        let sys_line = format!(
-            "CPU {}%   ·   RAM {:.1}/{:.0} GB ({}%)   ·   {}",
-            s.cpu_pct, s.ram_used_gb, s.ram_total_gb, s.ram_pct, bat_str
-        );
+        let sys_line = if lang == Lang::Uk {
+            let alert_word = match self.alerts.snapshot.status {
+                AlertStatus::Active => tr(lang, "alert_active"),
+                AlertStatus::Clear => tr(lang, "alert_clear"),
+                AlertStatus::Loading => tr(lang, "alert_loading"),
+                AlertStatus::Error => tr(lang, "alert_error"),
+            };
+            format!(
+                "CPU {}%   ·   RAM {:.1}/{:.0} GB ({}%)   ·   {}   ·   {}: {}",
+                s.cpu_pct,
+                s.ram_used_gb,
+                s.ram_total_gb,
+                s.ram_pct,
+                bat_str,
+                self.alerts.snapshot.region_short,
+                alert_word
+            )
+        } else {
+            format!(
+                "CPU {}%   ·   RAM {:.1}/{:.0} GB ({}%)   ·   {}",
+                s.cpu_pct, s.ram_used_gb, s.ram_total_gb, s.ram_pct, bat_str
+            )
+        };
         draw_text_aligned(
             ctx,
             &glass.dwrite,
@@ -2283,8 +2428,150 @@ impl AppState {
             self.hit_zones.push((r, ActionTarget::SetLang(*l)));
         }
 
+        // Row 1b (Ukrainian only): Air-raid alert region picker
+        let extra_y = if lang == Lang::Uk {
+            let ry = pill.y + 92.0;
+            draw_text_aligned(
+                ctx,
+                &glass.dwrite,
+                &glass.formats.pill_secondary,
+                tr(lang, "set_alert_city"),
+                Rect {
+                    x: x0,
+                    y: ry,
+                    w: 110.0,
+                    h: 28.0,
+                },
+                pal.ink_secondary,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?;
+
+            let prev_r = Rect {
+                x: x0 + 116.0,
+                y: ry,
+                w: 28.0,
+                h: 28.0,
+            };
+            let cur_r = Rect {
+                x: x0 + 148.0,
+                y: ry,
+                w: 148.0,
+                h: 28.0,
+            };
+            let next_r = Rect {
+                x: x0 + 300.0,
+                y: ry,
+                w: 28.0,
+                h: 28.0,
+            };
+            for r in [prev_r, next_r] {
+                unsafe {
+                    ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: r.d2d(),
+                            radiusX: 8.0,
+                            radiusY: 8.0,
+                        },
+                        &chip_bg,
+                    );
+                }
+            }
+            let active_alert = self.alerts.snapshot.status == AlertStatus::Active;
+            let cur_bg = if active_alert {
+                solid_brush(ctx, theme::c(0.92, 0.24, 0.24, 0.22))?
+            } else {
+                solid_brush(ctx, pal.accent_soft)?
+            };
+            unsafe {
+                ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: cur_r.d2d(),
+                        radiusX: 8.0,
+                        radiusY: 8.0,
+                    },
+                    &cur_bg,
+                );
+            }
+            let st_word = match self.alerts.snapshot.status {
+                AlertStatus::Active => tr(lang, "alert_active"),
+                AlertStatus::Clear => tr(lang, "alert_clear"),
+                AlertStatus::Loading => tr(lang, "alert_loading"),
+                AlertStatus::Error => tr(lang, "alert_error"),
+            };
+            let cur_label = format!("{} · {}", self.alerts.snapshot.region_short, st_word);
+            let cur_txt_col = if active_alert {
+                theme::c(0.98, 0.55, 0.55, 1.0)
+            } else {
+                pal.accent
+            };
+            draw_text_aligned(
+                ctx,
+                &glass.dwrite,
+                &glass.formats.badge,
+                "<",
+                prev_r,
+                pal.ink_primary,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            )?;
+            draw_text_aligned(
+                ctx,
+                &glass.dwrite,
+                &glass.formats.badge,
+                &cur_label,
+                cur_r,
+                cur_txt_col,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            )?;
+            draw_text_aligned(
+                ctx,
+                &glass.dwrite,
+                &glass.formats.badge,
+                ">",
+                next_r,
+                pal.ink_primary,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            )?;
+            self.hit_zones.push((prev_r, ActionTarget::AlertPrevCity));
+            self.hit_zones.push((next_r, ActionTarget::AlertNextCity));
+
+            // 4 quick-pick city chips matching indices in UKRAINE_REGIONS: Київ(0), Харків(2), Одеса(3), Львів(5)
+            for (slot, region_idx) in [(0usize, 0usize), (1, 2), (2, 3), (3, 5)] {
+                let chip = Rect {
+                    x: x0 + 336.0 + slot as f32 * 58.0,
+                    y: ry,
+                    w: 54.0,
+                    h: 28.0,
+                };
+                let is_sel = self.alerts.region_index() == region_idx;
+                unsafe {
+                    ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: chip.d2d(),
+                            radiusX: 8.0,
+                            radiusY: 8.0,
+                        },
+                        if is_sel { &active_bg } else { &chip_bg },
+                    );
+                }
+                draw_text_aligned(
+                    ctx,
+                    &glass.dwrite,
+                    &glass.formats.badge,
+                    UKRAINE_REGIONS[region_idx].short_name,
+                    chip,
+                    if is_sel { pal.accent } else { pal.ink_secondary },
+                    DWRITE_TEXT_ALIGNMENT_CENTER,
+                )?;
+                self.hit_zones
+                    .push((chip, ActionTarget::AlertSelectCity(region_idx)));
+            }
+            38.0
+        } else {
+            0.0
+        };
+
         // Row 2: Theme selector
-        let r2_y = pill.y + 92.0;
+        let r2_y = pill.y + 92.0 + extra_y;
         draw_text_aligned(
             ctx,
             &glass.dwrite,
@@ -2336,7 +2623,7 @@ impl AppState {
         }
 
         // Row 3: Feature toggles
-        let r3_y = pill.y + 134.0;
+        let r3_y = pill.y + 134.0 + extra_y;
         let toggles = [
             (
                 tr(lang, "set_autostart"),
@@ -2384,10 +2671,16 @@ impl AppState {
             self.hit_zones.push((r, *target));
         }
 
-        draw_hairline(ctx, pill.x + 14.0, pill.y + 182.0, pill.x + pill.w - 14.0, pal.hairline)?;
+        draw_hairline(
+            ctx,
+            pill.x + 14.0,
+            pill.y + 182.0 + extra_y,
+            pill.x + pill.w - 14.0,
+            pal.hairline,
+        )?;
 
         // Row 4: Updater & Center actions
-        let r4_y = pill.y + 196.0;
+        let r4_y = pill.y + 196.0 + extra_y;
         let upd_text = match self.updater.status() {
             UpdateStatus::Idle => format!("{} v{}", tr(lang, "upd_idle"), APP_VERSION),
             UpdateStatus::Checking => tr(lang, "upd_checking").to_string(),
@@ -2464,7 +2757,7 @@ impl AppState {
         self.hit_zones.push((ctr_btn, ActionTarget::CenterIsland));
 
         // Row 5: Support / Donations
-        let r5_y = pill.y + 238.0;
+        let r5_y = pill.y + 238.0 + extra_y;
         draw_text_aligned(
             ctx,
             &glass.dwrite,
@@ -2734,6 +3027,8 @@ fn draw_pill_shell(
         }
     }
 
+    let alert_rim =
+        state.config.lang == Lang::Uk && state.alerts.snapshot.status == AlertStatus::Active;
     let rim = linear_brush(
         ctx,
         D2D_POINT_2F {
@@ -2747,15 +3042,27 @@ fn draw_pill_shell(
         &[
             D2D1_GRADIENT_STOP {
                 position: 0.0,
-                color: pal.rim_top,
+                color: if alert_rim {
+                    theme::c(0.96, 0.36, 0.36, 0.65)
+                } else {
+                    pal.rim_top
+                },
             },
             D2D1_GRADIENT_STOP {
                 position: 0.45,
-                color: pal.rim_mid,
+                color: if alert_rim {
+                    theme::c(0.94, 0.27, 0.27, 0.26)
+                } else {
+                    pal.rim_mid
+                },
             },
             D2D1_GRADIENT_STOP {
                 position: 1.0,
-                color: pal.rim_bottom,
+                color: if alert_rim {
+                    theme::c(0.94, 0.27, 0.27, 0.38)
+                } else {
+                    pal.rim_bottom
+                },
             },
         ],
     )?;

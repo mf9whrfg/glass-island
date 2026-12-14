@@ -21,6 +21,10 @@ pub struct WorldZone {
     pub offset_minutes: i32,
 }
 
+fn default_alert_region() -> String {
+    "м. Київ".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -33,6 +37,8 @@ pub struct Config {
     pub auto_update: bool,
     pub update_url: String,
     pub extra_timezones: Vec<WorldZone>,
+    #[serde(default = "default_alert_region")]
+    pub alert_region: String,
 }
 
 impl Default for Config {
@@ -56,6 +62,7 @@ impl Default for Config {
                     offset_minutes: -300,
                 },
             ],
+            alert_region: default_alert_region(),
         }
     }
 }

@@ -6,7 +6,7 @@ Set-Location $root
 
 Write-Host "[1/5] Stopping running GlassIsland instances..."
 Get-Process -Name "glass-island","GlassIsland" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 350
+Start-Sleep -Milliseconds 900
 
 Write-Host "[2/5] Running tests and release build..."
 cargo test --quiet

@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod alerts;
 mod audio;
 mod calc;
 mod clipboard;
@@ -820,6 +821,8 @@ fn handle_click(rt: &mut AppRuntime, target: ActionTarget, dip_x: f32) {
         ActionTarget::SetLang(lang) => {
             rt.state.config.lang = lang;
             config::save(&rt.state.config);
+            rt.state.alerts.set_enabled(lang == crate::i18n::Lang::Uk);
+            rt.state.sync_targets();
         }
         ActionTarget::SetTheme(th) => {
             rt.state.config.theme = th;
@@ -859,6 +862,21 @@ fn handle_click(rt: &mut AppRuntime, target: ActionTarget, dip_x: f32) {
                 rt.state
                     .show_toast(tr(rt.state.config.lang, "toast_card_copied"));
             }
+        }
+        ActionTarget::AlertPrevCity => {
+            let key = rt.state.alerts.cycle_region(-1);
+            rt.state.config.alert_region = key.to_string();
+            config::save(&rt.state.config);
+        }
+        ActionTarget::AlertNextCity => {
+            let key = rt.state.alerts.cycle_region(1);
+            rt.state.config.alert_region = key.to_string();
+            config::save(&rt.state.config);
+        }
+        ActionTarget::AlertSelectCity(idx) => {
+            rt.state.alerts.set_region_by_index(idx);
+            rt.state.config.alert_region = rt.state.alerts.snapshot.api_key.clone();
+            config::save(&rt.state.config);
         }
         ActionTarget::None => {}
     }
