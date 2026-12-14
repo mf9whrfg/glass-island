@@ -27,7 +27,7 @@ use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
-use crate::alerts::{AlertMonitor, AlertStatus, UKRAINE_REGIONS};
+use crate::alerts::{AlertMonitor, AlertSearchHit, AlertStatus};
 use crate::audio::{AudioController, VolumeState};
 use crate::calc;
 use crate::clipboard::ClipboardHistory;
@@ -175,9 +175,9 @@ pub enum ActionTarget {
     OpenPatreon,
     OpenMonobank,
     CopyMonoCard,
-    AlertPrevCity,
-    AlertNextCity,
-    AlertSelectCity(usize),
+    AlertSearchBox,
+    AlertSearchClear,
+    AlertPickRow(usize),
 }
 
 const ZONE_PRESETS: &[(&str, i32)] = &[
@@ -209,6 +209,11 @@ pub struct AppState {
     pub search_rows: Vec<SearchRow>,
     pub selected_idx: usize,
     pub caret_epoch: Instant,
+
+    pub alert_search_focused: bool,
+    pub alert_query: String,
+    pub alert_search_rows: Vec<AlertSearchHit>,
+    pub alert_selected_idx: usize,
 
     pub volume: VolumeState,
     pub volume_hud_until: Option<Instant>,
@@ -271,6 +276,10 @@ impl AppState {
             search_rows: Vec::new(),
             selected_idx: 0,
             caret_epoch: Instant::now(),
+            alert_search_focused: false,
+            alert_query: String::new(),
+            alert_search_rows: Vec::new(),
+            alert_selected_idx: 0,
             volume,
             volume_hud_until: None,
             toast: None,
@@ -321,6 +330,10 @@ impl AppState {
 
     pub fn set_mode(&mut self, next: IslandMode) {
         self.mode = next;
+        if next == IslandMode::Collapsed {
+            self.alert_search_focused = false;
+            self.alert_query.clear();
+        }
         self.sysmon
             .set_gpu_polling(next == IslandMode::Expanded && self.active_tab == ActiveTab::System);
         self.sync_targets();
@@ -329,6 +342,10 @@ impl AppState {
     pub fn open_tab(&mut self, tab: ActiveTab) {
         self.mode = IslandMode::Expanded;
         self.active_tab = tab;
+        if tab != ActiveTab::Settings {
+            self.alert_search_focused = false;
+            self.alert_query.clear();
+        }
         self.sysmon.set_gpu_polling(tab == ActiveTab::System);
         if tab == ActiveTab::Search {
             self.selected_idx = 0;
@@ -339,6 +356,36 @@ impl AppState {
             self.sysmon.refresh_cache();
         }
         self.sync_targets();
+    }
+
+    pub fn open_alert_search(&mut self) {
+        self.alert_search_focused = true;
+        self.alert_selected_idx = 0;
+        self.caret_epoch = Instant::now();
+        self.refresh_alert_search();
+    }
+
+    pub fn close_alert_search(&mut self) {
+        self.alert_search_focused = false;
+        self.alert_query.clear();
+        self.alert_search_rows.clear();
+        self.alert_selected_idx = 0;
+    }
+
+    pub fn refresh_alert_search(&mut self) {
+        self.alert_search_rows = self.alerts.search_locations(&self.alert_query, 5);
+        if self.alert_selected_idx >= self.alert_search_rows.len() {
+            self.alert_selected_idx = 0;
+        }
+    }
+
+    pub fn pick_alert_row(&mut self, idx: usize) {
+        if let Some(hit) = self.alert_search_rows.get(idx).cloned() {
+            self.alerts.set_region_by_key(&hit.location.name);
+            self.config.alert_region = self.alerts.snapshot.api_key.clone();
+            crate::config::save(&self.config);
+            self.close_alert_search();
+        }
     }
 
     pub fn sync_targets(&mut self) {
@@ -646,6 +693,9 @@ impl AppState {
 
         if (self.media_info.has_session && self.media_info.is_playing)
             || (self.mode == IslandMode::Expanded && self.active_tab == ActiveTab::Search)
+            || (self.mode == IslandMode::Expanded
+                && self.active_tab == ActiveTab::Settings
+                && self.alert_search_focused)
             || self.stopwatch.running
             || self.toast.is_some()
         {
@@ -2428,7 +2478,7 @@ impl AppState {
             self.hit_zones.push((r, ActionTarget::SetLang(*l)));
         }
 
-        // Row 1b (Ukrainian only): Air-raid alert region picker
+        // Row 1b (Ukrainian only): Live-searchable raion & oblast picker
         let extra_y = if lang == Lang::Uk {
             let ry = pill.y + 92.0;
             draw_text_aligned(
@@ -2440,56 +2490,257 @@ impl AppState {
                     x: x0,
                     y: ry,
                     w: 110.0,
-                    h: 28.0,
+                    h: 30.0,
                 },
                 pal.ink_secondary,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
             )?;
 
-            let prev_r = Rect {
+            let box_r = Rect {
                 x: x0 + 116.0,
                 y: ry,
-                w: 28.0,
-                h: 28.0,
+                w: pill.w - 156.0,
+                h: 30.0,
             };
-            let cur_r = Rect {
-                x: x0 + 148.0,
-                y: ry,
-                w: 148.0,
-                h: 28.0,
-            };
-            let next_r = Rect {
-                x: x0 + 300.0,
-                y: ry,
-                w: 28.0,
-                h: 28.0,
-            };
-            for r in [prev_r, next_r] {
+
+            if self.alert_search_focused {
+                let focus_stroke = solid_brush(ctx, pal.accent)?;
                 unsafe {
-                    ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: r.d2d(),
-                            radiusX: 8.0,
-                            radiusY: 8.0,
-                        },
-                        &chip_bg,
-                    );
+                    let rr = D2D1_ROUNDED_RECT {
+                        rect: box_r.d2d(),
+                        radiusX: 9.0,
+                        radiusY: 9.0,
+                    };
+                    ctx.FillRoundedRectangle(&rr, &chip_bg);
+                    ctx.DrawRoundedRectangle(&rr, &focus_stroke, 1.25, None);
                 }
+                draw_search_icon(ctx, box_r.x + 14.0, box_r.y + 15.0, pal.accent)?;
+
+                let txt_r = Rect {
+                    x: box_r.x + 28.0,
+                    y: box_r.y,
+                    w: box_r.w - 60.0,
+                    h: box_r.h,
+                };
+                if self.alert_query.is_empty() {
+                    draw_text_aligned(
+                        ctx,
+                        &glass.dwrite,
+                        &glass.formats.pill_secondary,
+                        tr(lang, "alert_search_placeholder"),
+                        txt_r,
+                        theme::with_alpha(pal.ink_secondary, 0.72),
+                        DWRITE_TEXT_ALIGNMENT_LEADING,
+                    )?;
+                    draw_caret(ctx, txt_r.x, box_r.y + 7.0, self.caret_epoch, pal.accent)?;
+                } else {
+                    let layout = make_text_layout_opts(
+                        &glass.dwrite,
+                        &glass.formats.pill_secondary,
+                        &self.alert_query,
+                        txt_r.w,
+                        txt_r.h,
+                        DWRITE_TEXT_ALIGNMENT_LEADING,
+                        false,
+                    )?;
+                    let txt_brush = solid_brush(ctx, pal.ink_primary)?;
+                    unsafe {
+                        ctx.DrawTextLayout(
+                            D2D_POINT_2F {
+                                x: txt_r.x,
+                                y: txt_r.y,
+                            },
+                            &layout,
+                            &txt_brush,
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        );
+                    }
+                    let dx = caret_x_at_end(&layout, &self.alert_query);
+                    draw_caret(
+                        ctx,
+                        (txt_r.x + dx).min(txt_r.x + txt_r.w),
+                        box_r.y + 7.0,
+                        self.caret_epoch,
+                        pal.accent,
+                    )?;
+                }
+
+                let clr_r = Rect {
+                    x: box_r.x + box_r.w - 28.0,
+                    y: box_r.y,
+                    w: 28.0,
+                    h: box_r.h,
+                };
+                draw_text_aligned(
+                    ctx,
+                    &glass.dwrite,
+                    &glass.formats.pill_primary,
+                    "×",
+                    clr_r,
+                    pal.ink_secondary,
+                    DWRITE_TEXT_ALIGNMENT_CENTER,
+                )?;
+                self.hit_zones.push((clr_r, ActionTarget::AlertSearchClear));
+
+                draw_hairline(
+                    ctx,
+                    pill.x + 14.0,
+                    pill.y + 128.0,
+                    pill.x + pill.w - 14.0,
+                    pal.hairline,
+                )?;
+
+                let list_y = pill.y + 132.0;
+                if self.alert_search_rows.is_empty() {
+                    draw_text_aligned(
+                        ctx,
+                        &glass.dwrite,
+                        &glass.formats.row_sub,
+                        tr(lang, "alert_no_match"),
+                        Rect {
+                            x: x0,
+                            y: list_y + 24.0,
+                            w: pill.w - 40.0,
+                            h: 30.0,
+                        },
+                        pal.ink_secondary,
+                        DWRITE_TEXT_ALIGNMENT_CENTER,
+                    )?;
+                } else {
+                    let row_w = pill.w - 40.0;
+                    for (i, hit) in self.alert_search_rows.iter().take(5).enumerate() {
+                        let rr_rect = Rect {
+                            x: x0,
+                            y: list_y + i as f32 * 38.0,
+                            w: row_w,
+                            h: 34.0,
+                        };
+                        let is_sel = i == self.alert_selected_idx;
+                        unsafe {
+                            ctx.FillRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: rr_rect.d2d(),
+                                    radiusX: 9.0,
+                                    radiusY: 9.0,
+                                },
+                                if is_sel { &active_bg } else { &chip_bg },
+                            );
+                        }
+                        let (dot_col, st_key, st_col) = match hit.alert {
+                            Some(true) => (
+                                theme::c(0.95, 0.30, 0.30, 1.0),
+                                "alert_active",
+                                theme::c(0.98, 0.58, 0.58, 1.0),
+                            ),
+                            Some(false) => (
+                                theme::c(0.24, 0.82, 0.52, 1.0),
+                                "alert_clear",
+                                pal.ink_secondary,
+                            ),
+                            None => (pal.ink_secondary, "alert_loading", pal.ink_secondary),
+                        };
+                        let dot_brush = solid_brush(ctx, dot_col)?;
+                        unsafe {
+                            ctx.FillEllipse(
+                                &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+                                    point: D2D_POINT_2F {
+                                        x: rr_rect.x + 14.0,
+                                        y: rr_rect.y + 17.0,
+                                    },
+                                    radiusX: 3.4,
+                                    radiusY: 3.4,
+                                },
+                                &dot_brush,
+                            );
+                        }
+                        draw_text_aligned(
+                            ctx,
+                            &glass.dwrite,
+                            &glass.formats.pill_secondary,
+                            &hit.location.name,
+                            Rect {
+                                x: rr_rect.x + 26.0,
+                                y: rr_rect.y,
+                                w: 280.0,
+                                h: rr_rect.h,
+                            },
+                            if is_sel { pal.accent } else { pal.ink_primary },
+                            DWRITE_TEXT_ALIGNMENT_LEADING,
+                        )?;
+                        let scope_lbl = if hit.location.oblast.is_empty() {
+                            tr(lang, "alert_type_oblast").to_string()
+                        } else {
+                            hit.location.oblast.replace(" область", " обл.")
+                        };
+                        let right_lbl = format!("{} · {}", scope_lbl, tr(lang, st_key));
+                        draw_text_aligned(
+                            ctx,
+                            &glass.dwrite,
+                            &glass.formats.badge,
+                            &right_lbl,
+                            Rect {
+                                x: rr_rect.x + 308.0,
+                                y: rr_rect.y,
+                                w: rr_rect.w - 320.0,
+                                h: rr_rect.h,
+                            },
+                            st_col,
+                            DWRITE_TEXT_ALIGNMENT_TRAILING,
+                        )?;
+                        self.hit_zones.push((rr_rect, ActionTarget::AlertPickRow(i)));
+                    }
+                }
+
+                draw_text_aligned(
+                    ctx,
+                    &glass.dwrite,
+                    &glass.formats.badge,
+                    tr(lang, "alert_search_hint"),
+                    Rect {
+                        x: pill.x + 18.0,
+                        y: pill.y + pill.h - 24.0,
+                        w: pill.w - 36.0,
+                        h: 18.0,
+                    },
+                    theme::with_alpha(pal.ink_secondary, 0.8),
+                    DWRITE_TEXT_ALIGNMENT_CENTER,
+                )?;
+                return Ok(());
             }
+
             let active_alert = self.alerts.snapshot.status == AlertStatus::Active;
-            let cur_bg = if active_alert {
-                solid_brush(ctx, theme::c(0.92, 0.24, 0.24, 0.22))?
+            let box_bg = if active_alert {
+                solid_brush(ctx, theme::c(0.92, 0.24, 0.24, 0.18))?
             } else {
                 solid_brush(ctx, pal.accent_soft)?
             };
             unsafe {
                 ctx.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
-                        rect: cur_r.d2d(),
-                        radiusX: 8.0,
-                        radiusY: 8.0,
+                        rect: box_r.d2d(),
+                        radiusX: 9.0,
+                        radiusY: 9.0,
                     },
-                    &cur_bg,
+                    &box_bg,
+                );
+            }
+            let dot_col = match self.alerts.snapshot.status {
+                AlertStatus::Active => theme::c(0.95, 0.30, 0.30, 1.0),
+                AlertStatus::Clear => theme::c(0.24, 0.82, 0.52, 1.0),
+                _ => pal.ink_secondary,
+            };
+            let dot_brush = solid_brush(ctx, dot_col)?;
+            unsafe {
+                ctx.FillEllipse(
+                    &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+                        point: D2D_POINT_2F {
+                            x: box_r.x + 14.0,
+                            y: box_r.y + 15.0,
+                        },
+                        radiusX: 3.4,
+                        radiusY: 3.4,
+                    },
+                    &dot_brush,
                 );
             }
             let st_word = match self.alerts.snapshot.status {
@@ -2500,72 +2751,46 @@ impl AppState {
             };
             let cur_label = format!("{} · {}", self.alerts.snapshot.region_short, st_word);
             let cur_txt_col = if active_alert {
-                theme::c(0.98, 0.55, 0.55, 1.0)
+                theme::c(0.98, 0.58, 0.58, 1.0)
             } else {
-                pal.accent
+                pal.ink_primary
             };
             draw_text_aligned(
                 ctx,
                 &glass.dwrite,
-                &glass.formats.badge,
-                "<",
-                prev_r,
-                pal.ink_primary,
-                DWRITE_TEXT_ALIGNMENT_CENTER,
-            )?;
-            draw_text_aligned(
-                ctx,
-                &glass.dwrite,
-                &glass.formats.badge,
+                &glass.formats.pill_secondary,
                 &cur_label,
-                cur_r,
+                Rect {
+                    x: box_r.x + 26.0,
+                    y: box_r.y,
+                    w: box_r.w - 130.0,
+                    h: box_r.h,
+                },
                 cur_txt_col,
-                DWRITE_TEXT_ALIGNMENT_CENTER,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?;
+            draw_search_icon(
+                ctx,
+                box_r.x + box_r.w - 78.0,
+                box_r.y + 15.0,
+                pal.accent,
             )?;
             draw_text_aligned(
                 ctx,
                 &glass.dwrite,
                 &glass.formats.badge,
-                ">",
-                next_r,
-                pal.ink_primary,
-                DWRITE_TEXT_ALIGNMENT_CENTER,
+                tr(lang, "alert_change"),
+                Rect {
+                    x: box_r.x + box_r.w - 70.0,
+                    y: box_r.y,
+                    w: 58.0,
+                    h: box_r.h,
+                },
+                pal.accent,
+                DWRITE_TEXT_ALIGNMENT_TRAILING,
             )?;
-            self.hit_zones.push((prev_r, ActionTarget::AlertPrevCity));
-            self.hit_zones.push((next_r, ActionTarget::AlertNextCity));
-
-            // 4 quick-pick city chips matching indices in UKRAINE_REGIONS: Київ(0), Харків(2), Одеса(3), Львів(5)
-            for (slot, region_idx) in [(0usize, 0usize), (1, 2), (2, 3), (3, 5)] {
-                let chip = Rect {
-                    x: x0 + 336.0 + slot as f32 * 58.0,
-                    y: ry,
-                    w: 54.0,
-                    h: 28.0,
-                };
-                let is_sel = self.alerts.region_index() == region_idx;
-                unsafe {
-                    ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: chip.d2d(),
-                            radiusX: 8.0,
-                            radiusY: 8.0,
-                        },
-                        if is_sel { &active_bg } else { &chip_bg },
-                    );
-                }
-                draw_text_aligned(
-                    ctx,
-                    &glass.dwrite,
-                    &glass.formats.badge,
-                    UKRAINE_REGIONS[region_idx].short_name,
-                    chip,
-                    if is_sel { pal.accent } else { pal.ink_secondary },
-                    DWRITE_TEXT_ALIGNMENT_CENTER,
-                )?;
-                self.hit_zones
-                    .push((chip, ActionTarget::AlertSelectCity(region_idx)));
-            }
-            38.0
+            self.hit_zones.push((box_r, ActionTarget::AlertSearchBox));
+            40.0
         } else {
             0.0
         };

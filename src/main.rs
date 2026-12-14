@@ -551,15 +551,28 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_CHAR => {
-            if rt.state.mode == IslandMode::Expanded && rt.state.active_tab == ActiveTab::Search {
+            if rt.state.mode == IslandMode::Expanded {
                 let code = wparam.0 as u32;
                 if let Some(ch) = char::from_u32(code) {
                     if !ch.is_control() {
-                        rt.state.query.push(ch);
-                        rt.state.selected_idx = 0;
-                        rt.state.caret_epoch = Instant::now();
-                        rt.state.refresh_search();
-                        rt.dirty = true;
+                        if rt.state.active_tab == ActiveTab::Search {
+                            rt.state.query.push(ch);
+                            rt.state.selected_idx = 0;
+                            rt.state.caret_epoch = Instant::now();
+                            rt.state.refresh_search();
+                            rt.dirty = true;
+                        } else if rt.state.active_tab == ActiveTab::Settings
+                            && rt.state.config.lang == crate::i18n::Lang::Uk
+                        {
+                            if !rt.state.alert_search_focused {
+                                rt.state.open_alert_search();
+                            }
+                            rt.state.alert_query.push(ch);
+                            rt.state.alert_selected_idx = 0;
+                            rt.state.caret_epoch = Instant::now();
+                            rt.state.refresh_alert_search();
+                            rt.dirty = true;
+                        }
                     }
                 }
             }
@@ -821,6 +834,9 @@ fn handle_click(rt: &mut AppRuntime, target: ActionTarget, dip_x: f32) {
         ActionTarget::SetLang(lang) => {
             rt.state.config.lang = lang;
             config::save(&rt.state.config);
+            if lang != crate::i18n::Lang::Uk {
+                rt.state.close_alert_search();
+            }
             rt.state.alerts.set_enabled(lang == crate::i18n::Lang::Uk);
             rt.state.sync_targets();
         }
@@ -867,20 +883,21 @@ fn handle_click(rt: &mut AppRuntime, target: ActionTarget, dip_x: f32) {
                     .show_toast(tr(rt.state.config.lang, "toast_card_copied"));
             }
         }
-        ActionTarget::AlertPrevCity => {
-            let key = rt.state.alerts.cycle_region(-1);
-            rt.state.config.alert_region = key.to_string();
-            config::save(&rt.state.config);
+        ActionTarget::AlertSearchBox => {
+            rt.state.open_alert_search();
         }
-        ActionTarget::AlertNextCity => {
-            let key = rt.state.alerts.cycle_region(1);
-            rt.state.config.alert_region = key.to_string();
-            config::save(&rt.state.config);
+        ActionTarget::AlertSearchClear => {
+            if rt.state.alert_query.is_empty() {
+                rt.state.close_alert_search();
+            } else {
+                rt.state.alert_query.clear();
+                rt.state.alert_selected_idx = 0;
+                rt.state.caret_epoch = Instant::now();
+                rt.state.refresh_alert_search();
+            }
         }
-        ActionTarget::AlertSelectCity(idx) => {
-            rt.state.alerts.set_region_by_index(idx);
-            rt.state.config.alert_region = rt.state.alerts.snapshot.api_key.clone();
-            config::save(&rt.state.config);
+        ActionTarget::AlertPickRow(idx) => {
+            rt.state.pick_alert_row(idx);
         }
         ActionTarget::None => {}
     }
@@ -891,6 +908,13 @@ fn handle_keydown(rt: &mut AppRuntime, vk: u16) {
     let shift = unsafe { (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0 };
 
     if vk == VK_ESCAPE.0 {
+        if rt.state.mode == IslandMode::Expanded
+            && rt.state.active_tab == ActiveTab::Settings
+            && rt.state.alert_search_focused
+        {
+            rt.state.close_alert_search();
+            return;
+        }
         rt.state.set_mode(IslandMode::Collapsed);
         set_activatable(rt.state.hwnd, false);
         return;
@@ -916,6 +940,40 @@ fn handle_keydown(rt: &mut AppRuntime, vk: u16) {
             (pos + 1) % all.len()
         };
         rt.state.open_tab(all[next_pos]);
+        return;
+    }
+
+    if rt.state.active_tab == ActiveTab::Settings && rt.state.alert_search_focused {
+        if vk == VK_BACK.0 {
+            if ctrl {
+                rt.state.alert_query.clear();
+            } else {
+                rt.state.alert_query.pop();
+            }
+            rt.state.alert_selected_idx = 0;
+            rt.state.caret_epoch = Instant::now();
+            rt.state.refresh_alert_search();
+        } else if vk == VK_DOWN.0 {
+            if !rt.state.alert_search_rows.is_empty() {
+                rt.state.alert_selected_idx =
+                    (rt.state.alert_selected_idx + 1) % rt.state.alert_search_rows.len();
+            }
+        } else if vk == VK_UP.0 {
+            if !rt.state.alert_search_rows.is_empty() {
+                let len = rt.state.alert_search_rows.len();
+                rt.state.alert_selected_idx = (rt.state.alert_selected_idx + len - 1) % len;
+            }
+        } else if vk == VK_RETURN.0 {
+            rt.state.pick_alert_row(rt.state.alert_selected_idx);
+        } else if ctrl && vk == b'V' as u16 {
+            if let Some(txt) = clipboard::read_clipboard_text(rt.state.hwnd) {
+                let clean = txt.replace(['\r', '\n'], " ");
+                rt.state.alert_query.push_str(&clean);
+                rt.state.alert_selected_idx = 0;
+                rt.state.caret_epoch = Instant::now();
+                rt.state.refresh_alert_search();
+            }
+        }
         return;
     }
 

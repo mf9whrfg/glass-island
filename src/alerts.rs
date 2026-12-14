@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::sync::{
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, Ordering},
     Arc, Mutex,
 };
 use std::thread;
@@ -11,42 +11,185 @@ use windows::Win32::UI::WindowsAndMessaging::MB_ICONEXCLAMATION;
 
 use crate::updater::http_get;
 
-const ALERTS_URL: &str = "https://ubilling.net.ua/aerialalerts/";
+const ALERTS_URL: &str = "https://vadimklimenko.com/map/statuses.json";
 
-#[derive(Debug, Clone, Copy)]
-pub struct AlertRegion {
-    pub short_name: &'static str,
-    pub api_key: &'static str,
+const DEFAULT_LOCATIONS: &[(&str, &str)] = &[
+    ("м. Київ", ""),
+    ("Вінницька область", ""),
+    ("Вінницький район", "Вінницька область"),
+    ("Гайсинський район", "Вінницька область"),
+    ("Жмеринський район", "Вінницька область"),
+    ("Могилів-Подільський район", "Вінницька область"),
+    ("Тульчинський район", "Вінницька область"),
+    ("Хмільницький район", "Вінницька область"),
+    ("Волинська область", ""),
+    ("Володимирський район", "Волинська область"),
+    ("Камінь-Каширський район", "Волинська область"),
+    ("Ковельський район", "Волинська область"),
+    ("Луцький район", "Волинська область"),
+    ("Дніпропетровська область", ""),
+    ("Дніпровський район", "Дніпропетровська область"),
+    ("Кам'янський район", "Дніпропетровська область"),
+    ("Криворізький район", "Дніпропетровська область"),
+    ("Нікопольський район", "Дніпропетровська область"),
+    ("Павлоградський район", "Дніпропетровська область"),
+    ("Самарівський район", "Дніпропетровська область"),
+    ("Синельниківський район", "Дніпропетровська область"),
+    ("Донецька область", ""),
+    ("Бахмутський район", "Донецька область"),
+    ("Волноваський район", "Донецька область"),
+    ("Горлівський район", "Донецька область"),
+    ("Донецький район", "Донецька область"),
+    ("Кальміуський район", "Донецька область"),
+    ("Краматорський район", "Донецька область"),
+    ("Маріупольський район", "Донецька область"),
+    ("Покровський район", "Донецька область"),
+    ("Житомирська область", ""),
+    ("Бердичівський район", "Житомирська область"),
+    ("Житомирський район", "Житомирська область"),
+    ("Звягельський район", "Житомирська область"),
+    ("Коростенський район", "Житомирська область"),
+    ("Закарпатська область", ""),
+    ("Берегівський район", "Закарпатська область"),
+    ("Мукачівський район", "Закарпатська область"),
+    ("Рахівський район", "Закарпатська область"),
+    ("Тячівський район", "Закарпатська область"),
+    ("Ужгородський район", "Закарпатська область"),
+    ("Хустський район", "Закарпатська область"),
+    ("Запорізька область", ""),
+    ("Бердянський район", "Запорізька область"),
+    ("Василівський район", "Запорізька область"),
+    ("Запорізький район", "Запорізька область"),
+    ("Мелітопольський район", "Запорізька область"),
+    ("Пологівський район", "Запорізька область"),
+    ("Івано-Франківська область", ""),
+    ("Верховинський район", "Івано-Франківська область"),
+    ("Івано-Франківський район", "Івано-Франківська область"),
+    ("Калуський район", "Івано-Франківська область"),
+    ("Коломийський район", "Івано-Франківська область"),
+    ("Косівський район", "Івано-Франківська область"),
+    ("Надвірнянський район", "Івано-Франківська область"),
+    ("Київська область", ""),
+    ("Білоцерківський район", "Київська область"),
+    ("Бориспільський район", "Київська область"),
+    ("Броварський район", "Київська область"),
+    ("Бучанський район", "Київська область"),
+    ("Вишгородський район", "Київська область"),
+    ("Обухівський район", "Київська область"),
+    ("Фастівський район", "Київська область"),
+    ("Кіровоградська область", ""),
+    ("Голованівський район", "Кіровоградська область"),
+    ("Кропивницький район", "Кіровоградська область"),
+    ("Новоукраїнський район", "Кіровоградська область"),
+    ("Олександрійський район", "Кіровоградська область"),
+    ("Луганська область", ""),
+    ("Алчевський район", "Луганська область"),
+    ("Довжанський район", "Луганська область"),
+    ("Луганський район", "Луганська область"),
+    ("Ровеньківський район", "Луганська область"),
+    ("Сватівський район", "Луганська область"),
+    ("Сіверськодонецький район", "Луганська область"),
+    ("Старобільський район", "Луганська область"),
+    ("Щастинський район", "Луганська область"),
+    ("Львівська область", ""),
+    ("Дрогобицький район", "Львівська область"),
+    ("Золочівський район", "Львівська область"),
+    ("Львівський район", "Львівська область"),
+    ("Самбірський район", "Львівська область"),
+    ("Стрийський район", "Львівська область"),
+    ("Шептицький район", "Львівська область"),
+    ("Яворівський район", "Львівська область"),
+    ("Миколаївська область", ""),
+    ("Баштанський район", "Миколаївська область"),
+    ("Вознесенський район", "Миколаївська область"),
+    ("Миколаївський район", "Миколаївська область"),
+    ("Первомайський район", "Миколаївська область"),
+    ("Одеська область", ""),
+    ("Березівський район", "Одеська область"),
+    ("Білгород-Дністровський район", "Одеська область"),
+    ("Болградський район", "Одеська область"),
+    ("Ізмаїльський район", "Одеська область"),
+    ("Одеський район", "Одеська область"),
+    ("Подільський район", "Одеська область"),
+    ("Роздільнянський район", "Одеська область"),
+    ("Полтавська область", ""),
+    ("Кременчуцький район", "Полтавська область"),
+    ("Лубенський район", "Полтавська область"),
+    ("Миргородський район", "Полтавська область"),
+    ("Полтавський район", "Полтавська область"),
+    ("Рівненська область", ""),
+    ("Вараський район", "Рівненська область"),
+    ("Дубенський район", "Рівненська область"),
+    ("Рівненський район", "Рівненська область"),
+    ("Сарненський район", "Рівненська область"),
+    ("Сумська область", ""),
+    ("Конотопський район", "Сумська область"),
+    ("Охтирський район", "Сумська область"),
+    ("Роменський район", "Сумська область"),
+    ("Сумський район", "Сумська область"),
+    ("Шосткинський район", "Сумська область"),
+    ("Тернопільська область", ""),
+    ("Кременецький район", "Тернопільська область"),
+    ("Тернопільський район", "Тернопільська область"),
+    ("Чортківський район", "Тернопільська область"),
+    ("Харківська область", ""),
+    ("Берестинський район", "Харківська область"),
+    ("Богодухівський район", "Харківська область"),
+    ("Ізюмський район", "Харківська область"),
+    ("Куп'янський район", "Харківська область"),
+    ("Лозівський район", "Харківська область"),
+    ("Харківський район", "Харківська область"),
+    ("Чугуївський район", "Харківська область"),
+    ("Херсонська область", ""),
+    ("Бериславський район", "Херсонська область"),
+    ("Генічеський район", "Херсонська область"),
+    ("Каховський район", "Херсонська область"),
+    ("Скадовський район", "Херсонська область"),
+    ("Херсонський район", "Херсонська область"),
+    ("Хмельницька область", ""),
+    ("Кам'янець-Подільський район", "Хмельницька область"),
+    ("Хмельницький район", "Хмельницька область"),
+    ("Шепетівський район", "Хмельницька область"),
+    ("Черкаська область", ""),
+    ("Звенигородський район", "Черкаська область"),
+    ("Золотоніський район", "Черкаська область"),
+    ("Уманський район", "Черкаська область"),
+    ("Черкаський район", "Черкаська область"),
+    ("Чернівецька область", ""),
+    ("Вижницький район", "Чернівецька область"),
+    ("Дністровський район", "Чернівецька область"),
+    ("Чернівецький район", "Чернівецька область"),
+    ("Чернігівська область", ""),
+    ("Корюківський район", "Чернігівська область"),
+    ("Ніжинський район", "Чернігівська область"),
+    ("Новгород-Сіверський район", "Чернігівська область"),
+    ("Прилуцький район", "Чернігівська область"),
+    ("Чернігівський район", "Чернігівська область"),
+    ("АР Крим", ""),
+    ("Севастополь", ""),
+];
+
+const FEATURED_KEYS: &[&str] = &[
+    "м. Київ",
+    "Харківський район",
+    "Дніпровський район",
+    "Одеський район",
+    "Львівський район",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlertLocation {
+    pub name: String,
+    pub short_name: String,
+    pub oblast: String,
+    pub is_district: bool,
 }
 
-pub const UKRAINE_REGIONS: &[AlertRegion] = &[
-    AlertRegion { short_name: "Київ", api_key: "м. Київ" },
-    AlertRegion { short_name: "Київська", api_key: "Київська область" },
-    AlertRegion { short_name: "Харків", api_key: "Харківська область" },
-    AlertRegion { short_name: "Одеса", api_key: "Одеська область" },
-    AlertRegion { short_name: "Дніпро", api_key: "Дніпропетровська область" },
-    AlertRegion { short_name: "Львів", api_key: "Львівська область" },
-    AlertRegion { short_name: "Запоріжжя", api_key: "Запорізька область" },
-    AlertRegion { short_name: "Миколаїв", api_key: "Миколаївська область" },
-    AlertRegion { short_name: "Вінниця", api_key: "Вінницька область" },
-    AlertRegion { short_name: "Полтава", api_key: "Полтавська область" },
-    AlertRegion { short_name: "Чернігів", api_key: "Чернігівська область" },
-    AlertRegion { short_name: "Суми", api_key: "Сумська область" },
-    AlertRegion { short_name: "Житомир", api_key: "Житомирська область" },
-    AlertRegion { short_name: "Черкаси", api_key: "Черкаська область" },
-    AlertRegion { short_name: "Хмельницький", api_key: "Хмельницька область" },
-    AlertRegion { short_name: "Рівне", api_key: "Рівненська область" },
-    AlertRegion { short_name: "Тернопіль", api_key: "Тернопільська область" },
-    AlertRegion { short_name: "Ів.-Франківськ", api_key: "Івано-Франківська область" },
-    AlertRegion { short_name: "Луцьк", api_key: "Волинська область" },
-    AlertRegion { short_name: "Ужгород", api_key: "Закарпатська область" },
-    AlertRegion { short_name: "Чернівці", api_key: "Чернівецька область" },
-    AlertRegion { short_name: "Кропивницький", api_key: "Кіровоградська область" },
-    AlertRegion { short_name: "Херсон", api_key: "Херсонська область" },
-    AlertRegion { short_name: "Донецька", api_key: "Донецька область" },
-    AlertRegion { short_name: "Луганська", api_key: "Луганська область" },
-    AlertRegion { short_name: "Севастополь", api_key: "Севастополь" },
-];
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlertSearchHit {
+    pub location: AlertLocation,
+    pub alert: Option<bool>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AlertStatus {
@@ -61,61 +204,66 @@ pub struct AlertSnapshot {
     pub status: AlertStatus,
     pub region_short: String,
     pub api_key: String,
-    pub updated_hm: String,
 }
 
 impl Default for AlertSnapshot {
     fn default() -> Self {
-        let first = UKRAINE_REGIONS[0];
+        let first = make_location(DEFAULT_LOCATIONS[0].0, DEFAULT_LOCATIONS[0].1);
         Self {
             status: AlertStatus::Loading,
-            region_short: first.short_name.to_string(),
-            api_key: first.api_key.to_string(),
-            updated_hm: String::new(),
+            region_short: first.short_name,
+            api_key: first.name,
         }
     }
 }
 
 #[derive(Deserialize)]
-struct ApiResponse {
-    #[serde(default)]
-    cachedat: String,
-    states: HashMap<String, ApiRegionState>,
+struct ApiStatusesResponse {
+    states: HashMap<String, ApiState>,
 }
 
 #[derive(Deserialize)]
-struct ApiRegionState {
-    alertnow: bool,
+struct ApiState {
+    enabled: bool,
+    #[serde(default)]
+    districts: HashMap<String, ApiDistrict>,
+}
+
+#[derive(Deserialize)]
+struct ApiDistrict {
+    enabled: bool,
 }
 
 pub struct AlertMonitor {
     shared: Arc<Mutex<AlertSnapshot>>,
     states_cache: Arc<Mutex<HashMap<String, bool>>>,
+    locations: Arc<Mutex<Vec<AlertLocation>>>,
     enabled: Arc<AtomicBool>,
-    region_idx: Arc<AtomicUsize>,
+    selected_key: Arc<Mutex<String>>,
     pub snapshot: AlertSnapshot,
 }
 
 impl AlertMonitor {
     pub fn new(initial_enabled: bool, initial_region_key: &str) -> Self {
-        let idx = find_region_index(initial_region_key);
-        let region = UKRAINE_REGIONS[idx];
+        let initial_locs = build_default_locations();
+        let resolved = resolve_location(&initial_locs, initial_region_key);
         let initial_snap = AlertSnapshot {
             status: AlertStatus::Loading,
-            region_short: region.short_name.to_string(),
-            api_key: region.api_key.to_string(),
-            updated_hm: String::new(),
+            region_short: resolved.short_name.clone(),
+            api_key: resolved.name.clone(),
         };
 
         let shared = Arc::new(Mutex::new(initial_snap.clone()));
         let states_cache = Arc::new(Mutex::new(HashMap::<String, bool>::new()));
+        let locations = Arc::new(Mutex::new(initial_locs));
         let enabled = Arc::new(AtomicBool::new(initial_enabled));
-        let region_idx = Arc::new(AtomicUsize::new(idx));
+        let selected_key = Arc::new(Mutex::new(resolved.name));
 
         let shared_bg = Arc::clone(&shared);
         let cache_bg = Arc::clone(&states_cache);
+        let locs_bg = Arc::clone(&locations);
         let enabled_bg = Arc::clone(&enabled);
-        let idx_bg = Arc::clone(&region_idx);
+        let key_bg = Arc::clone(&selected_key);
 
         thread::spawn(move || {
             let mut last_fetch: Option<Instant> = None;
@@ -129,13 +277,21 @@ impl AlertMonitor {
                     if due {
                         last_fetch = Some(Instant::now());
                         if let Ok(raw) = http_get(ALERTS_URL) {
-                            if let Ok((map, updated_hm)) = parse_alerts_json(&raw) {
+                            if let Ok((map, parsed_locs)) = parse_statuses_json(&raw) {
                                 if let Ok(mut cg) = cache_bg.lock() {
                                     *cg = map.clone();
                                 }
-                                let r_idx = idx_bg.load(Ordering::Relaxed).min(UKRAINE_REGIONS.len() - 1);
-                                let reg = UKRAINE_REGIONS[r_idx];
-                                let is_alert = map.get(reg.api_key).copied();
+                                if !parsed_locs.is_empty() {
+                                    if let Ok(mut lg) = locs_bg.lock() {
+                                        *lg = parsed_locs.clone();
+                                    }
+                                }
+                                let active_key = key_bg
+                                    .lock()
+                                    .map(|g| g.clone())
+                                    .unwrap_or_else(|_| DEFAULT_LOCATIONS[0].0.to_string());
+                                let loc = resolve_location(&parsed_locs, &active_key);
+                                let is_alert = map.get(&loc.name).copied();
                                 let status = match is_alert {
                                     Some(true) => AlertStatus::Active,
                                     Some(false) => AlertStatus::Clear,
@@ -150,9 +306,8 @@ impl AlertMonitor {
 
                                 if let Ok(mut sg) = shared_bg.lock() {
                                     sg.status = status;
-                                    sg.region_short = reg.short_name.to_string();
-                                    sg.api_key = reg.api_key.to_string();
-                                    sg.updated_hm = updated_hm;
+                                    sg.region_short = loc.short_name;
+                                    sg.api_key = loc.name;
                                 }
                             } else if let Ok(mut sg) = shared_bg.lock() {
                                 if sg.status == AlertStatus::Loading {
@@ -176,8 +331,9 @@ impl AlertMonitor {
         Self {
             shared,
             states_cache,
+            locations,
             enabled,
-            region_idx,
+            selected_key,
             snapshot: initial_snap,
         }
     }
@@ -186,47 +342,52 @@ impl AlertMonitor {
         self.enabled.store(on, Ordering::Relaxed);
     }
 
-    pub fn region_index(&self) -> usize {
-        self.region_idx
-            .load(Ordering::Relaxed)
-            .min(UKRAINE_REGIONS.len() - 1)
-    }
+    pub fn set_region_by_key(&mut self, key: &str) {
+        let loc = self
+            .locations
+            .try_lock()
+            .map(|locs| resolve_location(&locs, key))
+            .unwrap_or_else(|_| resolve_location(&build_default_locations(), key));
 
-    pub fn cycle_region(&mut self, delta: isize) -> &'static str {
-        let len = UKRAINE_REGIONS.len() as isize;
-        let cur = self.region_index() as isize;
-        let next = (cur + delta).rem_euclid(len) as usize;
-        let key = UKRAINE_REGIONS[next].api_key;
-        self.set_region_by_index(next);
-        key
-    }
-
-    pub fn set_region_by_index(&mut self, idx: usize) {
-        let clamped = idx.min(UKRAINE_REGIONS.len() - 1);
-        self.region_idx.store(clamped, Ordering::Relaxed);
-        let reg = UKRAINE_REGIONS[clamped];
+        if let Ok(mut kg) = self.selected_key.lock() {
+            *kg = loc.name.clone();
+        }
 
         let cached_status = self
             .states_cache
             .try_lock()
             .ok()
-            .and_then(|map| map.get(reg.api_key).copied())
+            .and_then(|map| map.get(&loc.name).copied())
             .map(|a| if a { AlertStatus::Active } else { AlertStatus::Clear });
 
         if let Ok(mut sg) = self.shared.lock() {
-            sg.region_short = reg.short_name.to_string();
-            sg.api_key = reg.api_key.to_string();
+            sg.region_short = loc.short_name.clone();
+            sg.api_key = loc.name.clone();
             if let Some(st) = cached_status {
                 sg.status = st;
             }
             self.snapshot = sg.clone();
         } else {
-            self.snapshot.region_short = reg.short_name.to_string();
-            self.snapshot.api_key = reg.api_key.to_string();
+            self.snapshot.region_short = loc.short_name;
+            self.snapshot.api_key = loc.name;
             if let Some(st) = cached_status {
                 self.snapshot.status = st;
             }
         }
+    }
+
+    pub fn search_locations(&self, query: &str, limit: usize) -> Vec<AlertSearchHit> {
+        let locs = self
+            .locations
+            .try_lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| build_default_locations());
+        let statuses = self
+            .states_cache
+            .try_lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        search_in_locations(&locs, &statuses, query, limit)
     }
 
     pub fn refresh_cache(&mut self) -> bool {
@@ -240,28 +401,235 @@ impl AlertMonitor {
     }
 }
 
-pub fn find_region_index(key_or_short: &str) -> usize {
-    UKRAINE_REGIONS
-        .iter()
-        .position(|r| r.api_key == key_or_short || r.short_name == key_or_short)
-        .unwrap_or(0)
+pub fn make_short_name(name: &str) -> String {
+    if let Some(stripped) = name.strip_prefix("м. ") {
+        return stripped.to_string();
+    }
+    if let Some(stripped) = name.strip_suffix(" район") {
+        return format!("{} р-н", stripped);
+    }
+    if let Some(stripped) = name.strip_suffix(" область") {
+        return stripped.to_string();
+    }
+    name.to_string()
 }
 
-pub fn parse_alerts_json(raw: &[u8]) -> Result<(HashMap<String, bool>, String), String> {
-    let parsed: ApiResponse =
-        serde_json::from_slice(raw).map_err(|e| format!("Alert JSON error: {}", e))?;
-    let mut out = HashMap::with_capacity(parsed.states.len());
-    for (k, v) in parsed.states {
-        out.insert(k, v.alertnow);
+fn make_location(name: &str, oblast: &str) -> AlertLocation {
+    AlertLocation {
+        name: name.to_string(),
+        short_name: make_short_name(name),
+        oblast: oblast.to_string(),
+        is_district: !oblast.is_empty(),
     }
-    let hm = parsed
-        .cachedat
-        .split_whitespace()
-        .nth(1)
-        .and_then(|t| t.get(0..5))
-        .unwrap_or("")
-        .to_string();
-    Ok((out, hm))
+}
+
+fn build_default_locations() -> Vec<AlertLocation> {
+    DEFAULT_LOCATIONS
+        .iter()
+        .map(|(n, o)| make_location(n, o))
+        .collect()
+}
+
+fn resolve_location(locs: &[AlertLocation], key_or_short: &str) -> AlertLocation {
+    let trimmed = key_or_short.trim();
+    if let Some(found) = locs
+        .iter()
+        .find(|l| l.name == trimmed || l.short_name == trimmed)
+    {
+        return found.clone();
+    }
+    locs.first()
+        .cloned()
+        .unwrap_or_else(|| make_location(DEFAULT_LOCATIONS[0].0, DEFAULT_LOCATIONS[0].1))
+}
+
+pub fn parse_statuses_json(raw: &[u8]) -> Result<(HashMap<String, bool>, Vec<AlertLocation>), String> {
+    let parsed: ApiStatusesResponse =
+        serde_json::from_slice(raw).map_err(|e| format!("Alert JSON error: {}", e))?;
+
+    let mut statuses = HashMap::with_capacity(parsed.states.len() * 6);
+    let mut state_names: Vec<String> = parsed.states.keys().cloned().collect();
+    state_names.sort();
+
+    // Put Kyiv city first so fallback resolution stays deterministic.
+    if let Some(pos) = state_names.iter().position(|n| n == "м. Київ") {
+        let kyiv = state_names.remove(pos);
+        state_names.insert(0, kyiv);
+    }
+
+    let mut locations = Vec::with_capacity(160);
+    for state_name in state_names {
+        if let Some(st) = parsed.states.get(&state_name) {
+            statuses.insert(state_name.clone(), st.enabled);
+            locations.push(make_location(&state_name, ""));
+
+            let mut dist_names: Vec<String> = st.districts.keys().cloned().collect();
+            dist_names.sort();
+            for dist_name in dist_names {
+                if let Some(dist) = st.districts.get(&dist_name) {
+                    // API keeps child districts `enabled: false` during oblast-wide alerts.
+                    let active = st.enabled || dist.enabled;
+                    statuses.insert(dist_name.clone(), active);
+                    locations.push(make_location(&dist_name, &state_name));
+                }
+            }
+        }
+    }
+
+    Ok((statuses, locations))
+}
+
+fn normalize_ua_ru(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.to_lowercase().chars() {
+        let mapped = match ch {
+            'і' | 'ї' | 'й' | 'ы' => 'и',
+            'є' | 'э' | 'ё' => 'е',
+            'ґ' => 'г',
+            'ь' | '\'' | '’' | 'ʼ' | '-' | '.' => continue,
+            _ => ch,
+        };
+        out.push(mapped);
+    }
+    out
+}
+
+fn apply_ru_uk_aliases(norm_query: &str) -> String {
+    const ALIASES: &[(&str, &str)] = &[
+        ("киев", "киив"),
+        ("харков", "харкив"),
+        ("лвов", "лвив"),
+        ("ровно", "ривне"),
+        ("николаев", "миколаив"),
+        ("одесса", "одеса"),
+        ("днепр", "днипр"),
+        ("белоцерк", "билоцерк"),
+        ("кривои", "крив"),
+        ("запорож", "запориж"),
+        ("чернигов", "чернигив"),
+        ("черновц", "чернивц"),
+        ("тернопол", "тернопил"),
+    ];
+    let mut q = norm_query.to_string();
+    for (ru, uk) in ALIASES {
+        if q.contains(ru) {
+            q = q.replace(ru, uk);
+        }
+    }
+    q
+}
+
+fn fuzzy_subsequence_score(haystack: &str, needle: &str) -> Option<i32> {
+    let hay: Vec<char> = haystack.chars().collect();
+    let ned: Vec<char> = needle.chars().collect();
+    if ned.is_empty() {
+        return Some(0);
+    }
+
+    let mut hi = 0usize;
+    let mut prev_pos: Option<usize> = None;
+    let mut gaps = 0i32;
+
+    for nc in ned {
+        let mut matched = false;
+        while hi < hay.len() {
+            if hay[hi] == nc {
+                if let Some(prev) = prev_pos {
+                    gaps += (hi - prev - 1) as i32;
+                }
+                prev_pos = Some(hi);
+                hi += 1;
+                matched = true;
+                break;
+            }
+            hi += 1;
+        }
+        if !matched {
+            return None;
+        }
+    }
+    Some((200 - gaps * 4).max(20))
+}
+
+fn score_location(loc: &AlertLocation, q: &str) -> i32 {
+    let clean_name = loc.name.strip_prefix("м. ").unwrap_or(&loc.name);
+    let norm_name = normalize_ua_ru(clean_name);
+    let norm_oblast = normalize_ua_ru(&loc.oblast);
+    let wants_oblast = q.contains("обл");
+
+    let mut score = 0i32;
+    if norm_name.starts_with(q) {
+        score = 1000;
+        if !wants_oblast && (loc.is_district || loc.name == "м. Київ" || loc.name == "Севастополь")
+        {
+            score += 20;
+        }
+    } else if norm_name.split_whitespace().any(|w| w.starts_with(q)) {
+        score = 820;
+    } else if norm_name.contains(q) {
+        score = 650;
+    } else if !norm_oblast.is_empty() && norm_oblast.contains(q) {
+        score = 420;
+    } else if let Some(sub) = fuzzy_subsequence_score(&norm_name, q) {
+        score = sub;
+    }
+
+    if wants_oblast && !loc.is_district && score > 0 {
+        score += 40;
+    }
+    score
+}
+
+pub fn search_in_locations(
+    locs: &[AlertLocation],
+    statuses: &HashMap<String, bool>,
+    query: &str,
+    limit: usize,
+) -> Vec<AlertSearchHit> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        let mut out = Vec::new();
+        for key in FEATURED_KEYS {
+            if let Some(loc) = locs.iter().find(|l| l.name == *key) {
+                out.push(AlertSearchHit {
+                    alert: statuses.get(&loc.name).copied(),
+                    location: loc.clone(),
+                });
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+        return out;
+    }
+
+    let q_norm = apply_ru_uk_aliases(&normalize_ua_ru(trimmed));
+    if q_norm.is_empty() {
+        return Vec::new();
+    }
+
+    let mut scored: Vec<(i32, &AlertLocation)> = locs
+        .iter()
+        .filter_map(|loc| {
+            let s = score_location(loc, &q_norm);
+            if s > 0 {
+                Some((s, loc))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
+
+    scored
+        .into_iter()
+        .take(limit)
+        .map(|(_, loc)| AlertSearchHit {
+            alert: statuses.get(&loc.name).copied(),
+            location: loc.clone(),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -269,18 +637,58 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_ubilling_alert_payload() {
+    fn parses_statuses_and_propagates_oblast_alert() {
         let sample = br#"{
-            "source": "test",
-            "cachedat": "2026-12-14 08:43:13",
+            "version": 10,
             "states": {
-                "\u043c. \u041a\u0438\u0457\u0432": {"alertnow": false, "changed": "2026-12-14 08:43:13"},
-                "\u0425\u0430\u0440\u043a\u0456\u0432\u0441\u044c\u043a\u0430 \u043e\u0431\u043b\u0430\u0441\u0442\u044c": {"alertnow": true, "changed": "2026-12-14 08:00:00"}
+                "\u041b\u0443\u0433\u0430\u043d\u0441\u044c\u043a\u0430 \u043e\u0431\u043b\u0430\u0441\u0442\u044c": {
+                    "enabled": true,
+                    "districts": {
+                        "\u0421\u0442\u0430\u0440\u043e\u0431\u0456\u043b\u044c\u0441\u044c\u043a\u0438\u0439 \u0440\u0430\u0439\u043e\u043d": {"enabled": false}
+                    }
+                },
+                "\u0414\u043d\u0456\u043f\u0440\u043e\u043f\u0435\u0442\u0440\u043e\u0432\u0441\u044c\u043a\u0430 \u043e\u0431\u043b\u0430\u0441\u0442\u044c": {
+                    "enabled": false,
+                    "districts": {
+                        "\u0421\u0438\u043d\u0435\u043b\u044c\u043d\u0438\u043a\u0456\u0432\u0441\u044c\u043a\u0438\u0439 \u0440\u0430\u0439\u043e\u043d": {"enabled": true},
+                        "\u041f\u0430\u0432\u043b\u043e\u0433\u0440\u0430\u0434\u0441\u044c\u043a\u0438\u0439 \u0440\u0430\u0439\u043e\u043d": {"enabled": false}
+                    }
+                }
             }
         }"#;
-        let (map, hm) = parse_alerts_json(sample).expect("should parse sample");
-        assert_eq!(hm, "08:43");
-        assert_eq!(map.get("м. Київ"), Some(&false));
-        assert_eq!(map.get("Харківська область"), Some(&true));
+        let (map, locs) = parse_statuses_json(sample).expect("should parse statuses");
+        assert_eq!(map.get("Старобільський район"), Some(&true));
+        assert_eq!(map.get("Синельниківський район"), Some(&true));
+        assert_eq!(map.get("Павлоградський район"), Some(&false));
+        assert_eq!(locs.len(), 5);
+    }
+
+    #[test]
+    fn fuzzy_search_finds_raions_in_uk_and_ru() {
+        let locs = build_default_locations();
+        assert_eq!(locs.len(), 153);
+        let statuses = HashMap::new();
+
+        let pav = search_in_locations(&locs, &statuses, "пав", 5);
+        assert_eq!(pav[0].location.name, "Павлоградський район");
+
+        let kiev = search_in_locations(&locs, &statuses, "киев", 5);
+        assert_eq!(kiev[0].location.name, "м. Київ");
+
+        let kryv = search_in_locations(&locs, &statuses, "крив", 5);
+        assert!(kryv
+            .iter()
+            .any(|h| h.location.name == "Криворізький район"));
+
+        let bc_uk = search_in_locations(&locs, &statuses, "білоцерк", 5);
+        assert_eq!(bc_uk[0].location.name, "Білоцерківський район");
+
+        let bc_ru = search_in_locations(&locs, &statuses, "белоцерк", 5);
+        assert_eq!(bc_ru[0].location.name, "Білоцерківський район");
+
+        let fuzzy = search_in_locations(&locs, &statuses, "пвл", 5);
+        assert!(fuzzy
+            .iter()
+            .any(|h| h.location.name == "Павлоградський район"));
     }
 }

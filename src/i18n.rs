@@ -260,6 +260,26 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         (Lang::En, "set_alert_city") => "Air alert",
         (Lang::Uk, "set_alert_city") => "Тривога",
 
+        (Lang::Ru, "alert_change") => "Выбрать",
+        (Lang::En, "alert_change") => "Change",
+        (Lang::Uk, "alert_change") => "Змінити",
+
+        (Lang::Ru, "alert_search_placeholder") => "Введите район или область (напр. пав)...",
+        (Lang::En, "alert_search_placeholder") => "Type raion or oblast...",
+        (Lang::Uk, "alert_search_placeholder") => "Введіть район або область (напр. пав)...",
+
+        (Lang::Ru, "alert_search_hint") => "↑↓ Выбор  ·  Enter Выбрать  ·  Esc Закрыть",
+        (Lang::En, "alert_search_hint") => "Up/Down Select  ·  Enter Pick  ·  Esc Close",
+        (Lang::Uk, "alert_search_hint") => "↑↓ Вибір  ·  Enter Обрати  ·  Esc Закрити",
+
+        (Lang::Ru, "alert_no_match") => "Район не найден",
+        (Lang::En, "alert_no_match") => "No matching district",
+        (Lang::Uk, "alert_no_match") => "Район не знайдено",
+
+        (Lang::Ru, "alert_type_oblast") => "Область",
+        (Lang::En, "alert_type_oblast") => "Oblast",
+        (Lang::Uk, "alert_type_oblast") => "Область",
+
         (Lang::Ru, "on") => "Вкл",
         (Lang::En, "on") => "On",
         (Lang::Uk, "on") => "Увімк",
