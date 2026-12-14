@@ -840,6 +840,10 @@ fn handle_click(rt: &mut AppRuntime, target: ActionTarget, dip_x: f32) {
             config::save(&rt.state.config);
         }
         ActionTarget::CheckUpdatesNow => {
+            if rt.state.config.update_url.trim().is_empty() {
+                rt.state.config.update_url = config::DEFAULT_UPDATE_URL.to_string();
+                config::save(&rt.state.config);
+            }
             rt.state
                 .updater
                 .check_now(rt.state.config.update_url.clone(), true);

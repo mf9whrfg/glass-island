@@ -21,6 +21,7 @@ pub enum UpdateStatus {
     Idle,
     Checking,
     UpToDate,
+    #[allow(dead_code)]
     NoUrlConfigured,
     Downloading(String),
     Restarting,
@@ -55,16 +56,15 @@ impl AutoUpdater {
             .unwrap_or(UpdateStatus::Idle)
     }
 
-    pub fn check_now(&self, manifest_url: String, explicit: bool) {
-        let trimmed = manifest_url.trim().to_string();
-        if trimmed.is_empty() {
-            if explicit {
-                if let Ok(mut g) = self.status.lock() {
-                    *g = UpdateStatus::NoUrlConfigured;
-                }
+    pub fn check_now(&self, manifest_url: String, _explicit: bool) {
+        let trimmed = {
+            let raw = manifest_url.trim();
+            if raw.is_empty() {
+                crate::config::DEFAULT_UPDATE_URL.to_string()
+            } else {
+                raw.to_string()
             }
-            return;
-        }
+        };
         if self.checking.swap(true, Ordering::SeqCst) {
             return;
         }

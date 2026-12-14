@@ -77,7 +77,8 @@ pub fn config_path() -> PathBuf {
 pub fn load_or_init() -> Config {
     let path = config_path();
     if let Ok(raw) = fs::read_to_string(&path) {
-        if let Ok(mut cfg) = serde_json::from_str::<Config>(&raw) {
+        let trimmed = raw.trim_start_matches('\u{FEFF}');
+        if let Ok(mut cfg) = serde_json::from_str::<Config>(trimmed) {
             if cfg.update_url.trim().is_empty() {
                 cfg.update_url = DEFAULT_UPDATE_URL.to_string();
                 save(&cfg);
