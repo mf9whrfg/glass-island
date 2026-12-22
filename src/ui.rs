@@ -4442,12 +4442,15 @@ fn draw_pill_shell(
         DesignStyle::LiquidGlass => {}
     }
 
-    // Liquid Glass: crystal-clear transparent center with a raised 3D refractive bevel
-    // around the perimeter so light bends visibly along the curved edges.
+    // Liquid Glass: 100% transparent interior via premultiplied alpha.
+    // Draw ambient drop shadow strictly OUTSIDE the pill perimeter using an alternate-fill
+    // ring geometry so no dark shadow ever sits behind or clouds the glass center.
+    let factory = unsafe { ctx.GetFactory()? };
+    let inner_hole = unsafe { factory.CreateRoundedRectangleGeometry(&rr)? };
     for (expand, dy, alpha) in [
-        (10.0f32, 6.0f32, pal.shadow_alpha * 0.40),
+        (10.0f32, 6.0f32, pal.shadow_alpha * 0.42),
         (5.0, 3.2, pal.shadow_alpha * 0.65),
-        (1.6, 1.4, pal.shadow_alpha * 0.48),
+        (1.8, 1.4, pal.shadow_alpha * 0.50),
     ] {
         let sr = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
@@ -4459,29 +4462,37 @@ fn draw_pill_shell(
             radiusX: radius + expand * 0.75,
             radiusY: radius + expand * 0.75,
         };
+        let outer_g = unsafe { factory.CreateRoundedRectangleGeometry(&sr)? };
+        let g1: ID2D1Geometry = outer_g.cast()?;
+        let g2: ID2D1Geometry = inner_hole.cast()?;
+        let ring_geo = unsafe {
+            factory.CreateGeometryGroup(
+                windows::Win32::Graphics::Direct2D::Common::D2D1_FILL_MODE_ALTERNATE,
+                &[Some(g1), Some(g2)],
+            )?
+        };
         let sh = solid_brush(ctx, theme::c(0.0, 0.0, 0.0, alpha))?;
         unsafe {
-            ctx.FillRoundedRectangle(&sr, &sh);
+            ctx.FillGeometry(&ring_geo, &sh, None);
         }
     }
 
+    // Keep the center truly transparent (alpha 0.0 when collapsed, faint readability veil
+    // only on the expanded hub); thicken subtly only at the curved outer edge.
     let (r, g, b) = pal.glass_rgb;
     let is_expanded = state.mode == IslandMode::Expanded;
     if has_live_backdrop {
-        // Near-transparent center, gently thickening toward the curved outer rim.
         let center_a = if is_expanded {
-            if is_light { 0.34 } else { 0.22 }
-        } else if is_light {
-            0.12
+            if is_light { 0.14 } else { 0.10 }
         } else {
-            0.06
+            0.0
         };
         let edge_a = if is_expanded {
-            if is_light { 0.50 } else { 0.36 }
+            if is_light { 0.30 } else { 0.24 }
         } else if is_light {
-            0.30
+            0.16
         } else {
-            0.22
+            0.14
         };
         let lens_body = radial_brush(
             ctx,
@@ -4489,16 +4500,16 @@ fn draw_pill_shell(
                 x: pill.x + pill.w * 0.5,
                 y: pill.y + pill.h * 0.5,
             },
-            pill.w * 0.56,
-            pill.h * 0.62,
+            pill.w * 0.54,
+            pill.h * 0.58,
             &[
                 D2D1_GRADIENT_STOP {
                     position: 0.0,
                     color: theme::c(r, g, b, center_a),
                 },
                 D2D1_GRADIENT_STOP {
-                    position: 0.68,
-                    color: theme::c(r, g, b, center_a * 1.15),
+                    position: 0.72,
+                    color: theme::c(r, g, b, center_a),
                 },
                 D2D1_GRADIENT_STOP {
                     position: 1.0,
@@ -4668,31 +4679,32 @@ fn draw_pill_shell(
     if alert_rim {
         let halo_rr = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
-                left: pill.x - 3.5,
-                top: pill.y - 2.0,
-                right: pill.x + pill.w + 3.5,
-                bottom: pill.y + pill.h + 3.0,
+                left: pill.x - 4.0,
+                top: pill.y - 2.5,
+                right: pill.x + pill.w + 4.0,
+                bottom: pill.y + pill.h + 3.5,
             },
-            radiusX: radius + 3.5,
-            radiusY: radius + 3.5,
+            radiusX: radius + 4.0,
+            radiusY: radius + 4.0,
+        };
+        let halo_outer = unsafe { factory.CreateRoundedRectangleGeometry(&halo_rr)? };
+        let g1: ID2D1Geometry = halo_outer.cast()?;
+        let g2: ID2D1Geometry = inner_hole.cast()?;
+        let halo_ring = unsafe {
+            factory.CreateGeometryGroup(
+                windows::Win32::Graphics::Direct2D::Common::D2D1_FILL_MODE_ALTERNATE,
+                &[Some(g1), Some(g2)],
+            )?
         };
         let halo_brush = solid_brush(
             ctx,
             theme::with_alpha(
                 alert_ac.dot,
-                (if is_light { 0.08 } else { 0.12 }) + 0.07 * alert_pulse,
-            ),
-        )?;
-        let wash = solid_brush(
-            ctx,
-            theme::with_alpha(
-                alert_ac.dot,
-                (if is_light { 0.04 } else { 0.06 }) + 0.04 * alert_pulse,
+                (if is_light { 0.14 } else { 0.20 }) + 0.10 * alert_pulse,
             ),
         )?;
         unsafe {
-            ctx.FillRoundedRectangle(&halo_rr, &halo_brush);
-            ctx.FillRoundedRectangle(&rr, &wash);
+            ctx.FillGeometry(&halo_ring, &halo_brush, None);
         }
     }
 
