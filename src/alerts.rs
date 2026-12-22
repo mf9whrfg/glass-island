@@ -1,5 +1,7 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
@@ -7,11 +9,13 @@ use std::sync::{
 use std::thread;
 use std::time::{Duration, Instant};
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
+use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::WindowsAndMessaging::MB_ICONEXCLAMATION;
 
 use crate::updater::http_get;
 
 const ALERTS_URL: &str = "https://vadimklimenko.com/map/statuses.json";
+const MAX_HISTORY_PER_REGION: usize = 20;
 
 const DEFAULT_LOCATIONS: &[(&str, &str)] = &[
     ("м. Київ", ""),
@@ -199,11 +203,135 @@ pub enum AlertStatus {
     Error,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AlertHistoryEntry {
+    pub start_hm: String,
+    pub end_hm: Option<String>,
+    pub start_min: u32,
+    pub end_min: Option<u32>,
+}
+
+impl AlertHistoryEntry {
+    pub fn duration_minutes(&self, now_min: u32) -> u32 {
+        let end = self.end_min.unwrap_or(now_min);
+        end.saturating_sub(self.start_min)
+    }
+
+    pub fn is_ongoing(&self) -> bool {
+        self.end_min.is_none()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct AlertHistoryStore {
+    date: String,
+    events: HashMap<String, Vec<AlertHistoryEntry>>,
+}
+
+impl AlertHistoryStore {
+    fn ensure_date(&mut self, today: &str) -> bool {
+        if self.date != today {
+            self.date = today.to_string();
+            self.events.clear();
+            return true;
+        }
+        false
+    }
+
+    fn record_status(
+        &mut self,
+        region_key: &str,
+        active: bool,
+        today: &str,
+        now_hm: &str,
+        now_min: u32,
+    ) -> bool {
+        let mut changed = self.ensure_date(today);
+        let list = self.events.entry(region_key.to_string()).or_default();
+        if active {
+            let already_open = list.first().map(|e| e.end_min.is_none()).unwrap_or(false);
+            if !already_open {
+                list.insert(
+                    0,
+                    AlertHistoryEntry {
+                        start_hm: now_hm.to_string(),
+                        end_hm: None,
+                        start_min: now_min,
+                        end_min: None,
+                    },
+                );
+                if list.len() > MAX_HISTORY_PER_REGION {
+                    list.truncate(MAX_HISTORY_PER_REGION);
+                }
+                changed = true;
+            }
+        } else if let Some(open) = list.iter_mut().find(|e| e.end_min.is_none()) {
+            open.end_hm = Some(now_hm.to_string());
+            open.end_min = Some(now_min.max(open.start_min));
+            changed = true;
+        }
+        changed
+    }
+
+    fn entries_for(&self, region_key: &str, today: &str) -> Vec<AlertHistoryEntry> {
+        if self.date != today {
+            return Vec::new();
+        }
+        self.events.get(region_key).cloned().unwrap_or_default()
+    }
+}
+
+fn history_path() -> PathBuf {
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("GlassIsland").join("alert_history.json")
+}
+
+fn local_date_and_time() -> (String, String, u32) {
+    let st = unsafe { GetLocalTime() };
+    let date = format!("{:04}-{:02}-{:02}", st.wYear, st.wMonth, st.wDay);
+    let hm = format!("{:02}:{:02}", st.wHour, st.wMinute);
+    let mins = st.wHour as u32 * 60 + st.wMinute as u32;
+    (date, hm, mins)
+}
+
+pub fn local_minutes_now() -> u32 {
+    let st = unsafe { GetLocalTime() };
+    st.wHour as u32 * 60 + st.wMinute as u32
+}
+
+fn load_history(today: &str) -> AlertHistoryStore {
+    let path = history_path();
+    if let Ok(raw) = fs::read_to_string(&path) {
+        let trimmed = raw.trim_start_matches('\u{FEFF}');
+        if let Ok(mut store) = serde_json::from_str::<AlertHistoryStore>(trimmed) {
+            store.ensure_date(today);
+            return store;
+        }
+    }
+    AlertHistoryStore {
+        date: today.to_string(),
+        events: HashMap::new(),
+    }
+}
+
+fn save_history(store: &AlertHistoryStore) {
+    let path = history_path();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(store) {
+        let _ = fs::write(path, json);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AlertSnapshot {
     pub status: AlertStatus,
     pub region_short: String,
     pub api_key: String,
+    pub today_history: Vec<AlertHistoryEntry>,
 }
 
 impl Default for AlertSnapshot {
@@ -213,6 +341,7 @@ impl Default for AlertSnapshot {
             status: AlertStatus::Loading,
             region_short: first.short_name,
             api_key: first.name,
+            today_history: Vec::new(),
         }
     }
 }
@@ -237,6 +366,7 @@ struct ApiDistrict {
 pub struct AlertMonitor {
     shared: Arc<Mutex<AlertSnapshot>>,
     states_cache: Arc<Mutex<HashMap<String, bool>>>,
+    history: Arc<Mutex<AlertHistoryStore>>,
     locations: Arc<Mutex<Vec<AlertLocation>>>,
     enabled: Arc<AtomicBool>,
     selected_key: Arc<Mutex<String>>,
@@ -247,20 +377,26 @@ impl AlertMonitor {
     pub fn new(initial_enabled: bool, initial_region_key: &str) -> Self {
         let initial_locs = build_default_locations();
         let resolved = resolve_location(&initial_locs, initial_region_key);
+        let (today, _, _) = local_date_and_time();
+        let loaded_history = load_history(&today);
+        let initial_history = loaded_history.entries_for(&resolved.name, &today);
         let initial_snap = AlertSnapshot {
             status: AlertStatus::Loading,
             region_short: resolved.short_name.clone(),
             api_key: resolved.name.clone(),
+            today_history: initial_history,
         };
 
         let shared = Arc::new(Mutex::new(initial_snap.clone()));
         let states_cache = Arc::new(Mutex::new(HashMap::<String, bool>::new()));
+        let history = Arc::new(Mutex::new(loaded_history));
         let locations = Arc::new(Mutex::new(initial_locs));
         let enabled = Arc::new(AtomicBool::new(initial_enabled));
         let selected_key = Arc::new(Mutex::new(resolved.name));
 
         let shared_bg = Arc::clone(&shared);
         let cache_bg = Arc::clone(&states_cache);
+        let hist_bg = Arc::clone(&history);
         let locs_bg = Arc::clone(&locations);
         let enabled_bg = Arc::clone(&enabled);
         let key_bg = Arc::clone(&selected_key);
@@ -304,10 +440,27 @@ impl AlertMonitor {
                                 }
                                 prev_active = is_alert;
 
+                                let (today, now_hm, now_min) = local_date_and_time();
+                                let region_history = if let Ok(mut hg) = hist_bg.lock() {
+                                    let mut dirty = hg.ensure_date(&today);
+                                    if let Some(active) = is_alert {
+                                        if hg.record_status(&loc.name, active, &today, &now_hm, now_min) {
+                                            dirty = true;
+                                        }
+                                    }
+                                    if dirty {
+                                        save_history(&hg);
+                                    }
+                                    hg.entries_for(&loc.name, &today)
+                                } else {
+                                    Vec::new()
+                                };
+
                                 if let Ok(mut sg) = shared_bg.lock() {
                                     sg.status = status;
                                     sg.region_short = loc.short_name;
                                     sg.api_key = loc.name;
+                                    sg.today_history = region_history;
                                 }
                             } else if let Ok(mut sg) = shared_bg.lock() {
                                 if sg.status == AlertStatus::Loading {
@@ -331,6 +484,7 @@ impl AlertMonitor {
         Self {
             shared,
             states_cache,
+            history,
             locations,
             enabled,
             selected_key,
@@ -353,16 +507,34 @@ impl AlertMonitor {
             *kg = loc.name.clone();
         }
 
-        let cached_status = self
+        let cached_alert = self
             .states_cache
             .try_lock()
             .ok()
-            .and_then(|map| map.get(&loc.name).copied())
-            .map(|a| if a { AlertStatus::Active } else { AlertStatus::Clear });
+            .and_then(|map| map.get(&loc.name).copied());
+        let cached_status =
+            cached_alert.map(|a| if a { AlertStatus::Active } else { AlertStatus::Clear });
+
+        let (today, now_hm, now_min) = local_date_and_time();
+        let region_history = if let Ok(mut hg) = self.history.try_lock() {
+            let mut dirty = hg.ensure_date(&today);
+            if let Some(active) = cached_alert {
+                if hg.record_status(&loc.name, active, &today, &now_hm, now_min) {
+                    dirty = true;
+                }
+            }
+            if dirty {
+                save_history(&hg);
+            }
+            hg.entries_for(&loc.name, &today)
+        } else {
+            Vec::new()
+        };
 
         if let Ok(mut sg) = self.shared.lock() {
             sg.region_short = loc.short_name.clone();
             sg.api_key = loc.name.clone();
+            sg.today_history = region_history;
             if let Some(st) = cached_status {
                 sg.status = st;
             }
@@ -370,6 +542,7 @@ impl AlertMonitor {
         } else {
             self.snapshot.region_short = loc.short_name;
             self.snapshot.api_key = loc.name;
+            self.snapshot.today_history = region_history;
             if let Some(st) = cached_status {
                 self.snapshot.status = st;
             }
@@ -690,5 +863,26 @@ mod tests {
         assert!(fuzzy
             .iter()
             .any(|h| h.location.name == "Павлоградський район"));
+    }
+
+    #[test]
+    fn history_tracks_open_close_and_rollover() {
+        let mut store = AlertHistoryStore::default();
+        assert!(store.record_status("м. Київ", true, "2026-12-22", "10:05", 605));
+        assert!(!store.record_status("м. Київ", true, "2026-12-22", "10:10", 610));
+        let open = store.entries_for("м. Київ", "2026-12-22");
+        assert_eq!(open.len(), 1);
+        assert!(open[0].is_ongoing());
+        assert_eq!(open[0].duration_minutes(620), 15);
+
+        assert!(store.record_status("м. Київ", false, "2026-12-22", "10:34", 634));
+        let closed = store.entries_for("м. Київ", "2026-12-22");
+        assert_eq!(closed.len(), 1);
+        assert_eq!(closed[0].end_hm.as_deref(), Some("10:34"));
+        assert_eq!(closed[0].duration_minutes(700), 29);
+
+        assert!(store.entries_for("м. Київ", "2026-12-23").is_empty());
+        assert!(store.ensure_date("2026-12-23"));
+        assert!(store.events.is_empty());
     }
 }

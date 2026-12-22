@@ -27,7 +27,7 @@ use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
-use crate::alerts::{AlertMonitor, AlertSearchHit, AlertStatus};
+use crate::alerts::{local_minutes_now, AlertMonitor, AlertSearchHit, AlertStatus};
 use crate::audio::{AudioController, VolumeState};
 use crate::calc;
 use crate::clipboard::ClipboardHistory;
@@ -184,6 +184,7 @@ pub enum ActionTarget {
     AlertSearchBox,
     AlertSearchClear,
     AlertPickRow(usize),
+    AlertHistoryToggle,
 }
 
 const SEARCH_VISIBLE_ROWS: usize = 6;
@@ -230,6 +231,7 @@ pub struct AppState {
     pub alert_query: String,
     pub alert_search_rows: Vec<AlertSearchHit>,
     pub alert_selected_idx: usize,
+    pub alert_history_open: bool,
 
     pub volume: VolumeState,
     pub volume_hud_until: Option<Instant>,
@@ -300,6 +302,7 @@ impl AppState {
             alert_query: String::new(),
             alert_search_rows: Vec::new(),
             alert_selected_idx: 0,
+            alert_history_open: false,
             volume,
             volume_hud_until: None,
             toast: None,
@@ -353,6 +356,7 @@ impl AppState {
         if next == IslandMode::Collapsed {
             self.alert_search_focused = false;
             self.alert_query.clear();
+            self.alert_history_open = false;
         }
         self.sysmon
             .set_gpu_polling(next == IslandMode::Expanded && self.active_tab == ActiveTab::System);
@@ -365,6 +369,7 @@ impl AppState {
         if tab != ActiveTab::Settings {
             self.alert_search_focused = false;
             self.alert_query.clear();
+            self.alert_history_open = false;
         }
         if tab != ActiveTab::Clipboard {
             self.clip_search_focused = false;
@@ -386,6 +391,7 @@ impl AppState {
     }
 
     pub fn open_alert_search(&mut self) {
+        self.alert_history_open = false;
         self.alert_search_focused = true;
         self.alert_selected_idx = 0;
         self.caret_epoch = Instant::now();
@@ -397,6 +403,12 @@ impl AppState {
         self.alert_query.clear();
         self.alert_search_rows.clear();
         self.alert_selected_idx = 0;
+    }
+
+    pub fn toggle_alert_history(&mut self) {
+        self.alert_search_focused = false;
+        self.alert_query.clear();
+        self.alert_history_open = !self.alert_history_open;
     }
 
     pub fn refresh_alert_search(&mut self) {
@@ -826,6 +838,7 @@ impl AppState {
         }
 
         if (self.media_info.has_session && self.media_info.is_playing)
+            || (self.config.lang == Lang::Uk && self.alerts.snapshot.status == AlertStatus::Active)
             || (self.mode == IslandMode::Expanded && self.active_tab == ActiveTab::Search)
             || (self.mode == IslandMode::Expanded
                 && self.active_tab == ActiveTab::Clipboard
@@ -992,12 +1005,10 @@ impl AppState {
         let t = self.start_time.elapsed().as_secs_f32();
         let uk_alerts = self.config.lang == Lang::Uk;
         let show_mini_media = self.hovered && self.media_info.has_session;
-        let track_max_w = if uk_alerts {
-            let right_reserve = if show_mini_media { 88.0 } else { 64.0 };
-            (pill.w * 0.5 - right_reserve - 10.0).max(40.0)
-        } else {
+        let track_max_w = {
             let right_reserve = if show_mini_media { 126.0 } else { 110.0 };
-            (pill.w - right_reserve).max(48.0)
+            let alert_reserve = if uk_alerts { 22.0 } else { 0.0 };
+            (pill.w - right_reserve - alert_reserve).max(48.0)
         };
 
         if self.media_info.has_session && self.media_info.is_playing {
@@ -1035,95 +1046,14 @@ impl AppState {
         }
 
         if uk_alerts {
-            let badge_w = 92.0f32;
-            let badge_h = 22.0f32;
-            let badge = Rect {
-                x: pill.x + (pill.w - badge_w) * 0.5,
-                y: pill.y + (pill.h - badge_h) * 0.5,
-                w: badge_w,
-                h: badge_h,
-            };
-            let is_light = self.config.theme == ThemeId::Frost;
-            let (bg_col, dot_col, txt_col, txt_key) = match self.alerts.snapshot.status {
-                AlertStatus::Active => (
-                    theme::c(0.92, 0.24, 0.24, if is_light { 0.18 } else { 0.26 }),
-                    theme::c(0.94, 0.27, 0.27, 1.0),
-                    if is_light {
-                        theme::c(0.72, 0.10, 0.10, 1.0)
-                    } else {
-                        theme::c(0.99, 0.65, 0.65, 1.0)
-                    },
-                    "alert_active",
-                ),
-                AlertStatus::Clear => (
-                    pal.chip_bg,
-                    pal.status_ok,
-                    pal.ink_primary,
-                    "alert_clear",
-                ),
-                AlertStatus::Loading => (
-                    pal.chip_bg,
-                    pal.ink_secondary,
-                    pal.ink_secondary,
-                    "alert_loading",
-                ),
-                AlertStatus::Error => (
-                    pal.chip_bg,
-                    pal.status_warn,
-                    pal.status_warn,
-                    "alert_error",
-                ),
-            };
-            let bg_brush = solid_brush(ctx, bg_col)?;
-            let dot_brush = solid_brush(ctx, dot_col)?;
-            unsafe {
-                ctx.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: badge.d2d(),
-                        radiusX: 11.0,
-                        radiusY: 11.0,
-                    },
-                    &bg_brush,
-                );
-                if self.alerts.snapshot.status == AlertStatus::Active {
-                    let border_brush = solid_brush(ctx, theme::c(0.94, 0.27, 0.27, 0.45))?;
-                    ctx.DrawRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: badge.d2d(),
-                            radiusX: 11.0,
-                            radiusY: 11.0,
-                        },
-                        &border_brush,
-                        1.0,
-                        None,
-                    );
-                }
-                ctx.FillEllipse(
-                    &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
-                        point: D2D_POINT_2F {
-                            x: badge.x + 12.0,
-                            y: cy,
-                        },
-                        radiusX: 3.3,
-                        radiusY: 3.3,
-                    },
-                    &dot_brush,
-                );
+            let ac = alert_palette(self.config.theme, self.alerts.snapshot.status, pal);
+            let right_cluster_w = if show_mini_media { 82.0 } else { 78.0 };
+            let sx = pill.x + pill.w - right_cluster_w - 8.0;
+            if self.alerts.snapshot.status == AlertStatus::Active {
+                draw_alert_radar_dot(ctx, sx, cy, t, ac.dot)?;
+            } else {
+                draw_alert_shield_icon(ctx, factory, sx, cy, ac.dot)?;
             }
-            draw_text_aligned(
-                ctx,
-                &glass.dwrite,
-                &glass.formats.badge,
-                tr(self.config.lang, txt_key),
-                Rect {
-                    x: badge.x + 18.0,
-                    y: badge.y,
-                    w: badge.w - 22.0,
-                    h: badge.h,
-                },
-                txt_col,
-                DWRITE_TEXT_ALIGNMENT_CENTER,
-            )?;
         }
 
         if show_mini_media {
@@ -3228,12 +3158,277 @@ impl AppState {
                 return Ok(());
             }
 
-            let active_alert = self.alerts.snapshot.status == AlertStatus::Active;
-            let box_bg = if active_alert {
-                solid_brush(ctx, theme::c(0.92, 0.24, 0.24, 0.18))?
-            } else {
-                solid_brush(ctx, pal.accent_soft)?
-            };
+            if self.alert_history_open {
+                let hist_r = Rect {
+                    x: box_r.x,
+                    y: box_r.y + 36.0,
+                    w: box_r.w,
+                    h: (pill.y + pill.h - box_r.y - 68.0).max(110.0),
+                };
+                let hist_bg = solid_brush(ctx, pal.chip_bg)?;
+                let hist_border = solid_brush(ctx, pal.chip_border)?;
+                unsafe {
+                    ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: hist_r.d2d(),
+                            radiusX: 10.0,
+                            radiusY: 10.0,
+                        },
+                        &hist_bg,
+                    );
+                    ctx.DrawRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: hist_r.d2d(),
+                            radiusX: 10.0,
+                            radiusY: 10.0,
+                        },
+                        &hist_border,
+                        0.85,
+                        None,
+                    );
+                }
+                let entries = &self.alerts.snapshot.today_history;
+                let now_min = local_minutes_now();
+                let hdr_txt = format!(
+                    "{} · {} ({})",
+                    tr(lang, "alert_history_title"),
+                    self.alerts.snapshot.region_short,
+                    entries.len()
+                );
+                draw_text_aligned(
+                    ctx,
+                    &glass.dwrite,
+                    &glass.formats.badge,
+                    &hdr_txt,
+                    Rect {
+                        x: hist_r.x + 12.0,
+                        y: hist_r.y + 6.0,
+                        w: hist_r.w - 24.0,
+                        h: 18.0,
+                    },
+                    pal.ink_secondary,
+                    DWRITE_TEXT_ALIGNMENT_LEADING,
+                )?;
+                if entries.is_empty() {
+                    let ac_clear = alert_palette(self.config.theme, AlertStatus::Clear, pal);
+                    draw_alert_shield_icon(
+                        ctx,
+                        &unsafe { ctx.GetFactory()? },
+                        hist_r.x + hist_r.w * 0.5 - 80.0,
+                        hist_r.y + hist_r.h * 0.5 + 8.0,
+                        ac_clear.dot,
+                    )?;
+                    draw_text_aligned(
+                        ctx,
+                        &glass.dwrite,
+                        &glass.formats.pill_secondary,
+                        tr(lang, "alert_history_empty"),
+                        Rect {
+                            x: hist_r.x + 12.0,
+                            y: hist_r.y + 26.0,
+                            w: hist_r.w - 24.0,
+                            h: hist_r.h - 32.0,
+                        },
+                        pal.ink_secondary,
+                        DWRITE_TEXT_ALIGNMENT_CENTER,
+                    )?;
+                } else {
+                    let ac_act = alert_palette(self.config.theme, AlertStatus::Active, pal);
+                    let row_h = 26.0f32;
+                    let max_rows = ((hist_r.h - 30.0) / row_h).floor().max(1.0) as usize;
+                    for (i, entry) in entries.iter().take(max_rows).enumerate() {
+                        let rr_rect = Rect {
+                            x: hist_r.x + 6.0,
+                            y: hist_r.y + 26.0 + i as f32 * row_h,
+                            w: hist_r.w - 12.0,
+                            h: row_h - 2.0,
+                        };
+                        if entry.is_ongoing() {
+                            let row_bg = solid_brush(ctx, ac_act.bg)?;
+                            unsafe {
+                                ctx.FillRoundedRectangle(
+                                    &D2D1_ROUNDED_RECT {
+                                        rect: rr_rect.d2d(),
+                                        radiusX: 6.0,
+                                        radiusY: 6.0,
+                                    },
+                                    &row_bg,
+                                );
+                            }
+                            draw_alert_radar_dot(
+                                ctx,
+                                rr_rect.x + 10.0,
+                                rr_rect.y + rr_rect.h * 0.5,
+                                self.start_time.elapsed().as_secs_f32(),
+                                ac_act.dot,
+                            )?;
+                        } else {
+                            let dot_b = solid_brush(ctx, theme::with_alpha(ac_act.dot, 0.72))?;
+                            unsafe {
+                                ctx.FillEllipse(
+                                    &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+                                        point: D2D_POINT_2F {
+                                            x: rr_rect.x + 10.0,
+                                            y: rr_rect.y + rr_rect.h * 0.5,
+                                        },
+                                        radiusX: 3.0,
+                                        radiusY: 3.0,
+                                    },
+                                    &dot_b,
+                                );
+                            }
+                        }
+                        let end_txt = entry
+                            .end_hm
+                            .as_deref()
+                            .unwrap_or_else(|| tr(lang, "alert_now"));
+                        let range_txt = format!("{} - {}", entry.start_hm, end_txt);
+                        draw_text_aligned(
+                            ctx,
+                            &glass.dwrite,
+                            &glass.formats.pill_secondary,
+                            &range_txt,
+                            Rect {
+                                x: rr_rect.x + 22.0,
+                                y: rr_rect.y,
+                                w: rr_rect.w - 110.0,
+                                h: rr_rect.h,
+                            },
+                            if entry.is_ongoing() {
+                                ac_act.text
+                            } else {
+                                pal.ink_primary
+                            },
+                            DWRITE_TEXT_ALIGNMENT_LEADING,
+                        )?;
+                        let dur_txt = format_alert_duration(lang, entry.duration_minutes(now_min));
+                        draw_text_aligned(
+                            ctx,
+                            &glass.dwrite,
+                            &glass.formats.badge,
+                            &dur_txt,
+                            Rect {
+                                x: rr_rect.x + rr_rect.w - 86.0,
+                                y: rr_rect.y,
+                                w: 78.0,
+                                h: rr_rect.h,
+                            },
+                            if entry.is_ongoing() {
+                                ac_act.text
+                            } else {
+                                pal.ink_secondary
+                            },
+                            DWRITE_TEXT_ALIGNMENT_TRAILING,
+                        )?;
+                    }
+                }
+                draw_text_aligned(
+                    ctx,
+                    &glass.dwrite,
+                    &glass.formats.badge,
+                    tr(lang, "alert_history_hint"),
+                    Rect {
+                        x: pill.x + 18.0,
+                        y: pill.y + pill.h - 24.0,
+                        w: pill.w - 36.0,
+                        h: 18.0,
+                    },
+                    theme::with_alpha(pal.ink_secondary, 0.8),
+                    DWRITE_TEXT_ALIGNMENT_CENTER,
+                )?;
+                let hist_btn = Rect {
+                    x: box_r.x + box_r.w - 76.0,
+                    y: box_r.y + 4.0,
+                    w: 70.0,
+                    h: box_r.h - 8.0,
+                };
+                let ac_cur = alert_palette(self.config.theme, self.alerts.snapshot.status, pal);
+                let box_bg = linear_brush(
+                    ctx,
+                    D2D_POINT_2F { x: box_r.x, y: box_r.y },
+                    D2D_POINT_2F { x: box_r.x + box_r.w, y: box_r.y + box_r.h },
+                    &[
+                        D2D1_GRADIENT_STOP { position: 0.0, color: ac_cur.bg },
+                        D2D1_GRADIENT_STOP { position: 1.0, color: theme::with_alpha(ac_cur.bg, ac_cur.bg.a * 0.55) },
+                    ],
+                )?;
+                let box_border = solid_brush(ctx, ac_cur.border)?;
+                unsafe {
+                    ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT { rect: box_r.d2d(), radiusX: 9.0, radiusY: 9.0 },
+                        &box_bg,
+                    );
+                    ctx.DrawRoundedRectangle(
+                        &D2D1_ROUNDED_RECT { rect: box_r.d2d(), radiusX: 9.0, radiusY: 9.0 },
+                        &box_border,
+                        1.0,
+                        None,
+                    );
+                }
+                let st_word = match self.alerts.snapshot.status {
+                    AlertStatus::Active => tr(lang, "alert_active"),
+                    AlertStatus::Clear => tr(lang, "alert_clear"),
+                    AlertStatus::Loading => tr(lang, "alert_loading"),
+                    AlertStatus::Error => tr(lang, "alert_error"),
+                };
+                let cur_label = format!("{} · {}", self.alerts.snapshot.region_short, st_word);
+                if self.alerts.snapshot.status == AlertStatus::Active {
+                    draw_alert_radar_dot(ctx, box_r.x + 14.0, box_r.y + 15.0, self.start_time.elapsed().as_secs_f32(), ac_cur.dot)?;
+                } else {
+                    draw_alert_shield_icon(ctx, &unsafe { ctx.GetFactory()? }, box_r.x + 14.0, box_r.y + 15.0, ac_cur.dot)?;
+                }
+                draw_text_aligned(
+                    ctx,
+                    &glass.dwrite,
+                    &glass.formats.pill_secondary,
+                    &cur_label,
+                    Rect { x: box_r.x + 26.0, y: box_r.y, w: box_r.w - 110.0, h: box_r.h },
+                    ac_cur.text,
+                    DWRITE_TEXT_ALIGNMENT_LEADING,
+                )?;
+                let hb_bg = solid_brush(ctx, pal.accent_soft)?;
+                unsafe {
+                    ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT { rect: hist_btn.d2d(), radiusX: 6.0, radiusY: 6.0 },
+                        &hb_bg,
+                    );
+                }
+                draw_text_aligned(
+                    ctx,
+                    &glass.dwrite,
+                    &glass.formats.badge,
+                    tr(lang, "alert_history_btn"),
+                    hist_btn,
+                    pal.accent,
+                    DWRITE_TEXT_ALIGNMENT_CENTER,
+                )?;
+                self.hit_zones.push((hist_btn, ActionTarget::AlertHistoryToggle));
+                return Ok(());
+            }
+
+            let ac = alert_palette(self.config.theme, self.alerts.snapshot.status, pal);
+            let box_bg = linear_brush(
+                ctx,
+                D2D_POINT_2F {
+                    x: box_r.x,
+                    y: box_r.y,
+                },
+                D2D_POINT_2F {
+                    x: box_r.x + box_r.w,
+                    y: box_r.y + box_r.h,
+                },
+                &[
+                    D2D1_GRADIENT_STOP {
+                        position: 0.0,
+                        color: ac.bg,
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 1.0,
+                        color: theme::with_alpha(ac.bg, ac.bg.a * 0.55),
+                    },
+                ],
+            )?;
+            let box_border = solid_brush(ctx, ac.border)?;
             unsafe {
                 ctx.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
@@ -3243,25 +3438,33 @@ impl AppState {
                     },
                     &box_bg,
                 );
-            }
-            let dot_col = match self.alerts.snapshot.status {
-                AlertStatus::Active => theme::c(0.95, 0.30, 0.30, 1.0),
-                AlertStatus::Clear => theme::c(0.24, 0.82, 0.52, 1.0),
-                _ => pal.ink_secondary,
-            };
-            let dot_brush = solid_brush(ctx, dot_col)?;
-            unsafe {
-                ctx.FillEllipse(
-                    &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
-                        point: D2D_POINT_2F {
-                            x: box_r.x + 14.0,
-                            y: box_r.y + 15.0,
-                        },
-                        radiusX: 3.4,
-                        radiusY: 3.4,
+                ctx.DrawRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: box_r.d2d(),
+                        radiusX: 9.0,
+                        radiusY: 9.0,
                     },
-                    &dot_brush,
+                    &box_border,
+                    1.0,
+                    None,
                 );
+            }
+            if self.alerts.snapshot.status == AlertStatus::Active {
+                draw_alert_radar_dot(
+                    ctx,
+                    box_r.x + 14.0,
+                    box_r.y + 15.0,
+                    self.start_time.elapsed().as_secs_f32(),
+                    ac.dot,
+                )?;
+            } else {
+                draw_alert_shield_icon(
+                    ctx,
+                    &unsafe { ctx.GetFactory()? },
+                    box_r.x + 14.0,
+                    box_r.y + 15.0,
+                    ac.dot,
+                )?;
             }
             let st_word = match self.alerts.snapshot.status {
                 AlertStatus::Active => tr(lang, "alert_active"),
@@ -3270,10 +3473,23 @@ impl AppState {
                 AlertStatus::Error => tr(lang, "alert_error"),
             };
             let cur_label = format!("{} · {}", self.alerts.snapshot.region_short, st_word);
-            let cur_txt_col = if active_alert {
-                theme::c(0.98, 0.58, 0.58, 1.0)
+            let hist_count = self.alerts.snapshot.today_history.len();
+            let hist_label = if hist_count > 0 {
+                format!("{} · {}", tr(lang, "alert_history_btn"), hist_count)
             } else {
-                pal.ink_primary
+                tr(lang, "alert_history_btn").to_string()
+            };
+            let hist_btn = Rect {
+                x: box_r.x + box_r.w - 156.0,
+                y: box_r.y + 4.0,
+                w: 76.0,
+                h: box_r.h - 8.0,
+            };
+            let change_r = Rect {
+                x: box_r.x + box_r.w - 76.0,
+                y: box_r.y,
+                w: 68.0,
+                h: box_r.h,
             };
             draw_text_aligned(
                 ctx,
@@ -3283,33 +3499,67 @@ impl AppState {
                 Rect {
                     x: box_r.x + 26.0,
                     y: box_r.y,
-                    w: box_r.w - 130.0,
+                    w: (box_r.w - 188.0).max(80.0),
                     h: box_r.h,
                 },
-                cur_txt_col,
+                ac.text,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
             )?;
-            draw_search_icon(
+            let hb_over = hist_btn.contains(self.cursor_x, self.cursor_y);
+            let hb_bg = solid_brush(
                 ctx,
-                box_r.x + box_r.w - 78.0,
-                box_r.y + 15.0,
-                pal.accent,
+                if hb_over {
+                    pal.accent_soft
+                } else {
+                    theme::with_alpha(pal.chip_bg, 0.72)
+                },
             )?;
+            unsafe {
+                ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: hist_btn.d2d(),
+                        radiusX: 6.0,
+                        radiusY: 6.0,
+                    },
+                    &hb_bg,
+                );
+            }
+            draw_text_aligned(
+                ctx,
+                &glass.dwrite,
+                &glass.formats.badge,
+                &hist_label,
+                hist_btn,
+                if hb_over { pal.accent } else { pal.ink_primary },
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            )?;
+            draw_search_icon(ctx, change_r.x + 6.0, box_r.y + 15.0, pal.accent)?;
             draw_text_aligned(
                 ctx,
                 &glass.dwrite,
                 &glass.formats.badge,
                 tr(lang, "alert_change"),
                 Rect {
-                    x: box_r.x + box_r.w - 70.0,
-                    y: box_r.y,
-                    w: 58.0,
-                    h: box_r.h,
+                    x: change_r.x + 12.0,
+                    y: change_r.y,
+                    w: change_r.w - 14.0,
+                    h: change_r.h,
                 },
                 pal.accent,
                 DWRITE_TEXT_ALIGNMENT_TRAILING,
             )?;
-            self.hit_zones.push((box_r, ActionTarget::AlertSearchBox));
+            self.hit_zones
+                .push((hist_btn, ActionTarget::AlertHistoryToggle));
+            self.hit_zones.push((
+                Rect {
+                    x: box_r.x,
+                    y: box_r.y,
+                    w: box_r.w - 160.0,
+                    h: box_r.h,
+                },
+                ActionTarget::AlertSearchBox,
+            ));
+            self.hit_zones.push((change_r, ActionTarget::AlertSearchBox));
             40.0
         } else {
             0.0
@@ -3744,6 +3994,14 @@ fn draw_pill_shell(
     };
     let alert_rim =
         state.config.lang == Lang::Uk && state.alerts.snapshot.status == AlertStatus::Active;
+    let is_light = state.config.theme == ThemeId::Frost;
+    let alert_pulse = if alert_rim {
+        let t = state.start_time.elapsed().as_secs_f32();
+        0.5 + 0.5 * (t * 2.4).sin()
+    } else {
+        0.0
+    };
+    let alert_ac = alert_palette(state.config.theme, AlertStatus::Active, pal);
 
     match style {
         DesignStyle::Material => {
@@ -3781,8 +4039,19 @@ fn draw_pill_shell(
             unsafe {
                 ctx.FillRoundedRectangle(&rr, &body_brush);
                 if alert_rim {
-                    let ab = solid_brush(ctx, theme::c(0.95, 0.32, 0.32, 0.76))?;
-                    ctx.DrawRoundedRectangle(&rr, &ab, 1.25, None);
+                    let wash = solid_brush(
+                        ctx,
+                        theme::with_alpha(
+                            alert_ac.dot,
+                            (if is_light { 0.06 } else { 0.09 }) + 0.05 * alert_pulse,
+                        ),
+                    )?;
+                    let ab = solid_brush(
+                        ctx,
+                        theme::with_alpha(alert_ac.dot, 0.54 + 0.30 * alert_pulse),
+                    )?;
+                    ctx.FillRoundedRectangle(&rr, &wash);
+                    ctx.DrawRoundedRectangle(&rr, &ab, 1.3, None);
                 } else {
                     let subtle = solid_brush(ctx, theme::with_alpha(pal.chip_border, 0.42))?;
                     ctx.DrawRoundedRectangle(&rr, &subtle, 0.75, None);
@@ -3892,7 +4161,7 @@ fn draw_pill_shell(
                     D2D1_GRADIENT_STOP {
                         position: 0.0,
                         color: if alert_rim {
-                            theme::c(0.96, 0.36, 0.36, 0.84)
+                            theme::with_alpha(alert_ac.dot, 0.62 + 0.30 * alert_pulse)
                         } else {
                             theme::with_alpha(pal.rim_top, (pal.rim_top.a * 1.35).min(0.95))
                         },
@@ -3900,7 +4169,7 @@ fn draw_pill_shell(
                     D2D1_GRADIENT_STOP {
                         position: 0.24,
                         color: if alert_rim {
-                            theme::c(0.94, 0.27, 0.27, 0.36)
+                            theme::with_alpha(alert_ac.dot, 0.28 + 0.20 * alert_pulse)
                         } else {
                             theme::with_alpha(pal.rim_mid, (pal.rim_mid.a * 1.45).min(0.45))
                         },
@@ -3908,7 +4177,7 @@ fn draw_pill_shell(
                     D2D1_GRADIENT_STOP {
                         position: 1.0,
                         color: if alert_rim {
-                            theme::c(0.94, 0.27, 0.27, 0.44)
+                            theme::with_alpha(alert_ac.dot, 0.36 + 0.22 * alert_pulse)
                         } else {
                             theme::with_alpha(pal.rim_bottom, (pal.rim_bottom.a * 1.15).min(0.42))
                         },
@@ -4032,6 +4301,37 @@ fn draw_pill_shell(
     } else {
         pill.x + pill.w * 0.25
     };
+    if alert_rim {
+        let halo_rr = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: pill.x - 3.5,
+                top: pill.y - 2.0,
+                right: pill.x + pill.w + 3.5,
+                bottom: pill.y + pill.h + 3.0,
+            },
+            radiusX: radius + 3.5,
+            radiusY: radius + 3.5,
+        };
+        let halo_brush = solid_brush(
+            ctx,
+            theme::with_alpha(
+                alert_ac.dot,
+                (if is_light { 0.08 } else { 0.12 }) + 0.07 * alert_pulse,
+            ),
+        )?;
+        let wash = solid_brush(
+            ctx,
+            theme::with_alpha(
+                alert_ac.dot,
+                (if is_light { 0.04 } else { 0.06 }) + 0.04 * alert_pulse,
+            ),
+        )?;
+        unsafe {
+            ctx.FillRoundedRectangle(&halo_rr, &halo_brush);
+            ctx.FillRoundedRectangle(&rr, &wash);
+        }
+    }
+
     let rim = linear_brush(
         ctx,
         D2D_POINT_2F {
@@ -4046,7 +4346,7 @@ fn draw_pill_shell(
             D2D1_GRADIENT_STOP {
                 position: 0.0,
                 color: if alert_rim {
-                    theme::c(0.96, 0.36, 0.36, 0.72)
+                    theme::with_alpha(alert_ac.dot, 0.62 + 0.28 * alert_pulse)
                 } else {
                     pal.rim_top
                 },
@@ -4054,7 +4354,7 @@ fn draw_pill_shell(
             D2D1_GRADIENT_STOP {
                 position: 0.42,
                 color: if alert_rim {
-                    theme::c(0.94, 0.27, 0.27, 0.26)
+                    theme::with_alpha(alert_ac.dot, 0.24 + 0.16 * alert_pulse)
                 } else {
                     pal.rim_mid
                 },
@@ -4062,7 +4362,7 @@ fn draw_pill_shell(
             D2D1_GRADIENT_STOP {
                 position: 1.0,
                 color: if alert_rim {
-                    theme::c(0.94, 0.27, 0.27, 0.42)
+                    theme::with_alpha(alert_ac.dot, 0.34 + 0.20 * alert_pulse)
                 } else {
                     pal.rim_bottom
                 },
@@ -4072,7 +4372,7 @@ fn draw_pill_shell(
     let bleed_brush = solid_brush(
         ctx,
         if alert_rim {
-            theme::c(0.94, 0.27, 0.27, 0.16)
+            theme::with_alpha(alert_ac.dot, 0.12 + 0.10 * alert_pulse)
         } else {
             theme::with_alpha(pal.rim_top, pal.rim_top.a * 0.22)
         },
@@ -4082,6 +4382,169 @@ fn draw_pill_shell(
         ctx.DrawRoundedRectangle(&rr, &rim, 1.15, None);
     }
     Ok(())
+}
+
+struct AlertPalette {
+    bg: D2D1_COLOR_F,
+    border: D2D1_COLOR_F,
+    dot: D2D1_COLOR_F,
+    text: D2D1_COLOR_F,
+}
+
+fn alert_palette(th: ThemeId, status: AlertStatus, pal: &ThemePalette) -> AlertPalette {
+    let is_light = th == ThemeId::Frost;
+    match status {
+        AlertStatus::Active => {
+            if is_light {
+                AlertPalette {
+                    bg: theme::c(0.86, 0.18, 0.20, 0.14),
+                    border: theme::c(0.78, 0.14, 0.16, 0.46),
+                    dot: theme::c(0.78, 0.14, 0.16, 1.0),
+                    text: theme::c(0.56, 0.08, 0.10, 1.0),
+                }
+            } else {
+                AlertPalette {
+                    bg: theme::c(0.92, 0.20, 0.22, 0.22),
+                    border: theme::c(0.98, 0.38, 0.38, 0.54),
+                    dot: theme::c(0.98, 0.32, 0.32, 1.0),
+                    text: theme::c(1.0, 0.76, 0.76, 1.0),
+                }
+            }
+        }
+        AlertStatus::Clear => {
+            if is_light {
+                AlertPalette {
+                    bg: theme::c(0.10, 0.62, 0.38, 0.11),
+                    border: theme::c(0.10, 0.58, 0.35, 0.30),
+                    dot: theme::c(0.09, 0.56, 0.34, 1.0),
+                    text: pal.ink_primary,
+                }
+            } else {
+                AlertPalette {
+                    bg: theme::c(0.16, 0.76, 0.48, 0.12),
+                    border: theme::c(0.26, 0.84, 0.56, 0.28),
+                    dot: theme::c(0.28, 0.86, 0.56, 1.0),
+                    text: pal.ink_primary,
+                }
+            }
+        }
+        AlertStatus::Error => {
+            if is_light {
+                AlertPalette {
+                    bg: theme::c(0.82, 0.54, 0.08, 0.12),
+                    border: theme::c(0.74, 0.48, 0.06, 0.34),
+                    dot: theme::c(0.70, 0.44, 0.05, 1.0),
+                    text: theme::c(0.55, 0.34, 0.04, 1.0),
+                }
+            } else {
+                AlertPalette {
+                    bg: theme::c(0.95, 0.68, 0.20, 0.12),
+                    border: theme::c(0.95, 0.70, 0.26, 0.30),
+                    dot: pal.status_warn,
+                    text: pal.status_warn,
+                }
+            }
+        }
+        AlertStatus::Loading => AlertPalette {
+            bg: pal.chip_bg,
+            border: pal.chip_border,
+            dot: pal.ink_secondary,
+            text: pal.ink_secondary,
+        },
+    }
+}
+
+fn draw_alert_radar_dot(
+    ctx: &ID2D1DeviceContext,
+    cx: f32,
+    cy: f32,
+    t: f32,
+    color: D2D1_COLOR_F,
+) -> windows::core::Result<()> {
+    let phase = (t * 0.95).fract();
+    let ring_r = 3.2 + phase * 6.2;
+    let ring_alpha = (1.0 - phase) * 0.72;
+    let ring_brush = solid_brush(ctx, theme::with_alpha(color, ring_alpha))?;
+    let dot_brush = solid_brush(ctx, color)?;
+    unsafe {
+        ctx.DrawEllipse(
+            &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+                point: D2D_POINT_2F { x: cx, y: cy },
+                radiusX: ring_r,
+                radiusY: ring_r,
+            },
+            &ring_brush,
+            1.2,
+            None,
+        );
+        ctx.FillEllipse(
+            &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+                point: D2D_POINT_2F { x: cx, y: cy },
+                radiusX: 3.1,
+                radiusY: 3.1,
+            },
+            &dot_brush,
+        );
+    }
+    Ok(())
+}
+
+fn draw_alert_shield_icon(
+    ctx: &ID2D1DeviceContext,
+    factory: &ID2D1Factory,
+    cx: f32,
+    cy: f32,
+    color: D2D1_COLOR_F,
+) -> windows::core::Result<()> {
+    let geo = unsafe { factory.CreatePathGeometry()? };
+    unsafe {
+        let sink = geo.Open()?;
+        sink.BeginFigure(
+            D2D_POINT_2F { x: cx, y: cy - 5.2 },
+            windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_BEGIN_FILLED,
+        );
+        sink.AddLine(D2D_POINT_2F {
+            x: cx + 4.4,
+            y: cy - 3.3,
+        });
+        sink.AddLine(D2D_POINT_2F {
+            x: cx + 3.8,
+            y: cy + 1.2,
+        });
+        sink.AddLine(D2D_POINT_2F { x: cx, y: cy + 5.2 });
+        sink.AddLine(D2D_POINT_2F {
+            x: cx - 3.8,
+            y: cy + 1.2,
+        });
+        sink.AddLine(D2D_POINT_2F {
+            x: cx - 4.4,
+            y: cy - 3.3,
+        });
+        sink.EndFigure(windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_END_CLOSED);
+        sink.Close()?;
+    }
+    let fill_b = solid_brush(ctx, theme::with_alpha(color, 0.22))?;
+    let stroke_b = solid_brush(ctx, color)?;
+    unsafe {
+        ctx.FillGeometry(&geo, &fill_b, None);
+        ctx.DrawGeometry(&geo, &stroke_b, 1.25, None);
+    }
+    Ok(())
+}
+
+fn format_alert_duration(lang: Lang, mins: u32) -> String {
+    let m = mins.max(1);
+    if m < 60 {
+        format!("{} {}", m, tr(lang, "unit_min"))
+    } else {
+        let h = m / 60;
+        let rem = m % 60;
+        if rem == 0 {
+            format!("{} {}", h, tr(lang, "unit_hr"))
+        } else {
+            format!("{} {} {} {}", h, tr(lang, "unit_hr"), rem, tr(lang, "unit_min"))
+        }
+    }
 }
 
 fn draw_equalizer(

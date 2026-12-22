@@ -960,6 +960,9 @@ fn handle_click(rt: &mut AppRuntime, target: ActionTarget, dip_x: f32) {
         ActionTarget::AlertPickRow(idx) => {
             rt.state.pick_alert_row(idx);
         }
+        ActionTarget::AlertHistoryToggle => {
+            rt.state.toggle_alert_history();
+        }
         ActionTarget::None => {}
     }
 }
@@ -974,6 +977,13 @@ fn handle_keydown(rt: &mut AppRuntime, vk: u16) {
             && rt.state.alert_search_focused
         {
             rt.state.close_alert_search();
+            return;
+        }
+        if rt.state.mode == IslandMode::Expanded
+            && rt.state.active_tab == ActiveTab::Settings
+            && rt.state.alert_history_open
+        {
+            rt.state.alert_history_open = false;
             return;
         }
         if rt.state.mode == IslandMode::Expanded

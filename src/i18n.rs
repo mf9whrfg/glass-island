@@ -296,6 +296,34 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         (Lang::En, "alert_type_oblast") => "Oblast",
         (Lang::Uk, "alert_type_oblast") => "Область",
 
+        (Lang::Ru, "alert_history_btn") => "История",
+        (Lang::En, "alert_history_btn") => "History",
+        (Lang::Uk, "alert_history_btn") => "Історія",
+
+        (Lang::Ru, "alert_history_title") => "История за сегодня",
+        (Lang::En, "alert_history_title") => "Today's history",
+        (Lang::Uk, "alert_history_title") => "Історія за сьогодні",
+
+        (Lang::Ru, "alert_history_empty") => "Сегодня тревог не было",
+        (Lang::En, "alert_history_empty") => "No alerts today",
+        (Lang::Uk, "alert_history_empty") => "Сьогодні тривог не було",
+
+        (Lang::Ru, "alert_now") => "сейчас",
+        (Lang::En, "alert_now") => "now",
+        (Lang::Uk, "alert_now") => "зараз",
+
+        (Lang::Ru, "alert_history_hint") => "Esc Закрыть",
+        (Lang::En, "alert_history_hint") => "Esc Close",
+        (Lang::Uk, "alert_history_hint") => "Esc Закрити",
+
+        (Lang::Ru, "unit_min") => "мин",
+        (Lang::En, "unit_min") => "min",
+        (Lang::Uk, "unit_min") => "хв",
+
+        (Lang::Ru, "unit_hr") => "ч",
+        (Lang::En, "unit_hr") => "h",
+        (Lang::Uk, "unit_hr") => "г",
+
         (Lang::Ru, "on") => "Вкл",
         (Lang::En, "on") => "On",
         (Lang::Uk, "on") => "Увімк",

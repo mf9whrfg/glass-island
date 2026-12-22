@@ -1,9 +1,7 @@
 # GlassIsland - Agent Instructions
 
 ## GitHub Publishing Rule (Mandatory)
-- **Never** run `git push`, create tags, or publish a GitHub Release automatically after making changes.
-- After **every** change (code, docs, assets, or config), explicitly ask the user whether to push to GitHub (`mf9whrfg/glass-island`) and whether to create a new release tag (`vX.Y.Z`).
-- Local edits, tests, builds, and Desktop deployment may proceed without remote actions; wait for explicit confirmation before `git push` or publishing a release.
+- After building and deploying a new Desktop build (`cargo test` passing, `cargo build --release` with `0 warnings`, and `D:\Desktop\GlassIsland.exe` updated), **automatically** bump version if changed, commit, push to `origin main`, and publish the matching GitHub Release (`vX.Y.Z`) on `mf9whrfg/glass-island` with `GlassIsland.exe` attached and release notes in all 3 languages (`English`, `Русский`, `Українська`).
 
 ## Project Overview & Module Map
 Native Windows 10/11 Liquid Glass overlay HUD written in Rust (`stable-x86_64-pc-windows-gnu`, no Windows SDK required), targeting well under `100 MB` RAM (keep around `20-30 MB` Private).
@@ -59,4 +57,4 @@ Native Windows 10/11 Liquid Glass overlay HUD written in Rust (`stable-x86_64-pc
 1. Bump version in `Cargo.toml` and `latest.json` (`download_url` must match `releases/download/vX.Y.Z/GlassIsland.exe` and `DEFAULT_UPDATE_URL` in `src/config.rs`).
 2. Complete **Build, Test & Desktop Delivery** above (`0 failed`, `0 warnings`, live Desktop exe running).
 3. Commit changes and push to `origin main`.
-4. Create and publish the matching GitHub Release tag (`vX.Y.Z`) marked as Latest, with `GlassIsland.exe` attached so auto-updates via `latest.json` stay in sync.
+4. Create and publish the matching GitHub Release tag (`vX.Y.Z`) marked as Latest, with `GlassIsland.exe` attached so auto-updates via `latest.json` stay in sync, and write release notes in all 3 languages (`English`, `Русский`, `Українська`).
