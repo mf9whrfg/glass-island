@@ -255,6 +255,7 @@ pub struct AppState {
     pub alerts: AlertMonitor,
 
     pub hit_zones: Vec<(Rect, ActionTarget)>,
+    pub pressed_target: Option<ActionTarget>,
     pub vol_track_rect: Option<Rect>,
     pub should_quit: bool,
 }
@@ -323,6 +324,7 @@ impl AppState {
             updater,
             alerts,
             hit_zones: Vec::new(),
+            pressed_target: None,
             vol_track_rect: None,
             should_quit: false,
         };
@@ -1354,13 +1356,36 @@ impl AppState {
                 h: 27.0,
             };
             let is_active = self.active_tab == *tab;
+            let is_hover = r.contains(self.cursor_x, self.cursor_y);
+            let is_press = self.pressed_target == Some(ActionTarget::Tab(*tab));
+            if !is_active && (is_hover || is_press) {
+                let is_light = self.config.theme == ThemeId::Frost;
+                let fill = theme::interactive_fill(pal, is_light, is_hover, is_press);
+                let fb = solid_brush(ctx, fill)?;
+                unsafe {
+                    ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: r.d2d(),
+                            radiusX: tok.radius_tab,
+                            radiusY: tok.radius_tab,
+                        },
+                        &fb,
+                    );
+                }
+            }
             draw_text_aligned(
                 ctx,
                 &glass.dwrite,
                 &glass.formats.pill_primary,
                 label,
                 r,
-                if is_active { pal.accent } else { pal.ink_secondary },
+                if is_active {
+                    pal.accent
+                } else if is_hover {
+                    pal.ink_primary
+                } else {
+                    pal.ink_secondary
+                },
                 DWRITE_TEXT_ALIGNMENT_CENTER,
             )?;
             self.hit_zones.push((r, ActionTarget::Tab(*tab)));
@@ -1372,13 +1397,34 @@ impl AppState {
             w: 27.0,
             h: 27.0,
         };
+        let close_hover = close_rect.contains(self.cursor_x, self.cursor_y);
+        let close_press = self.pressed_target == Some(ActionTarget::CloseBtn);
+        if close_hover || close_press {
+            let is_light = self.config.theme == ThemeId::Frost;
+            let fill = theme::interactive_fill(pal, is_light, close_hover, close_press);
+            let fb = solid_brush(ctx, fill)?;
+            unsafe {
+                ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: close_rect.d2d(),
+                        radiusX: 8.0,
+                        radiusY: 8.0,
+                    },
+                    &fb,
+                );
+            }
+        }
         draw_text_aligned(
             ctx,
             &glass.dwrite,
             &glass.formats.row_title,
             "×",
             close_rect,
-            pal.ink_secondary,
+            if close_hover {
+                pal.ink_primary
+            } else {
+                pal.ink_secondary
+            },
             DWRITE_TEXT_ALIGNMENT_CENTER,
         )?;
         self.hit_zones.push((close_rect, ActionTarget::CloseBtn));
@@ -1482,7 +1528,8 @@ impl AppState {
             ),
             (body_x + body_w - 38.0, MediaIcon::Next, ActionTarget::MediaNext),
         ];
-        let btn_bg = solid_brush(ctx, pal.chip_bg)?;
+        let media_enabled = self.media_info.has_session;
+        let is_light = self.config.theme == ThemeId::Frost;
         for (bx, icon, target) in btns {
             let r = Rect {
                 x: bx,
@@ -1490,18 +1537,58 @@ impl AppState {
                 w: 32.0,
                 h: 32.0,
             };
+            let is_hover = media_enabled && r.contains(self.cursor_x, self.cursor_y);
+            let is_press = media_enabled && self.pressed_target == Some(target);
+            let bg_col = if !media_enabled {
+                theme::with_alpha(pal.chip_bg, pal.chip_bg.a * 0.45)
+            } else {
+                theme::interactive_fill(pal, is_light, is_hover, is_press)
+            };
+            let btn_bg = solid_brush(ctx, bg_col)?;
+            let draw_r = if is_press {
+                Rect {
+                    x: r.x + 1.0,
+                    y: r.y + 1.0,
+                    w: r.w - 2.0,
+                    h: r.h - 2.0,
+                }
+            } else {
+                r
+            };
             unsafe {
                 ctx.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
-                        rect: r.d2d(),
+                        rect: draw_r.d2d(),
                         radiusX: 8.0,
                         radiusY: 8.0,
                     },
                     &btn_bg,
                 );
+                if is_hover || is_press {
+                    let bdr = solid_brush(ctx, theme::with_alpha(pal.chip_border, 0.72))?;
+                    ctx.DrawRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: draw_r.d2d(),
+                            radiusX: 8.0,
+                            radiusY: 8.0,
+                        },
+                        &bdr,
+                        0.85,
+                        None,
+                    );
+                }
             }
-            draw_media_icon(ctx, factory, r, icon, pal.ink_primary)?;
-            self.hit_zones.push((r, target));
+            let icon_col = if !media_enabled {
+                theme::with_alpha(pal.ink_secondary, 0.38)
+            } else if is_press || is_hover {
+                pal.accent
+            } else {
+                pal.ink_primary
+            };
+            draw_media_icon(ctx, factory, draw_r, icon, icon_col)?;
+            if media_enabled {
+                self.hit_zones.push((r, target));
+            }
         }
 
         let vol_y = pill.y + 118.0;
@@ -4163,11 +4250,31 @@ fn draw_pill_shell(
                 r * (1.0 - tint) + pal.accent.r * tint,
                 g * (1.0 - tint) + pal.accent.g * tint,
                 b * (1.0 - tint) + pal.accent.b * tint,
-                0.97,
+                if has_live_backdrop { 0.72 } else { 0.92 },
             );
             let body_brush = solid_brush(ctx, surf)?;
+            let top_lift = linear_brush(
+                ctx,
+                D2D_POINT_2F { x: pill.x, y: pill.y },
+                D2D_POINT_2F { x: pill.x, y: pill.y + pill.h },
+                &[
+                    D2D1_GRADIENT_STOP {
+                        position: 0.0,
+                        color: theme::c(1.0, 1.0, 1.0, if is_light { 0.24 } else { 0.06 }),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 0.45,
+                        color: theme::c(1.0, 1.0, 1.0, 0.0),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 1.0,
+                        color: theme::c(0.0, 0.0, 0.0, if is_light { 0.03 } else { 0.08 }),
+                    },
+                ],
+            )?;
             unsafe {
                 ctx.FillRoundedRectangle(&rr, &body_brush);
+                ctx.FillRoundedRectangle(&rr, &top_lift);
                 if alert_rim {
                     let wash = solid_brush(
                         ctx,
@@ -4213,7 +4320,7 @@ fn draw_pill_shell(
                 }
             }
             let body_alpha = if has_live_backdrop {
-                (pal.glass_alpha_live - 0.06).max(0.42)
+                (pal.glass_alpha_live - 0.06).max(0.32)
             } else {
                 (pal.glass_alpha_fallback - 0.05).max(0.80)
             };
@@ -4334,21 +4441,22 @@ fn draw_pill_shell(
         DesignStyle::LiquidGlass => {}
     }
 
-    // Apple Liquid Glass (iOS 26 / macOS Tahoe): convex meniscus lens, cursor-tracking
-    // optical refraction sheen, and dual-stage specular rim (outer bleed + crisp glint).
+    // Native HostBackdropBrush + subtle ambient shadow + optical refraction rim
+    // (no heavy opaque scrim blocking desktop blur, and padding in glass.rs prevents clipping).
     for (expand, dy, alpha) in [
-        (5.0f32, 4.0f32, pal.shadow_alpha),
-        (2.0, 2.0, pal.shadow_alpha + 0.04),
+        (9.0f32, 5.5f32, pal.shadow_alpha * 0.45),
+        (4.5, 3.0, pal.shadow_alpha * 0.72),
+        (1.5, 1.2, pal.shadow_alpha * 0.55),
     ] {
         let sr = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
                 left: pill.x - expand,
-                top: pill.y - expand * 0.4 + dy,
+                top: pill.y - expand * 0.25 + dy,
                 right: pill.x + pill.w + expand,
-                bottom: pill.y + pill.h + expand + dy,
+                bottom: pill.y + pill.h + expand * 0.8 + dy,
             },
-            radiusX: radius + expand,
-            radiusY: radius + expand,
+            radiusX: radius + expand * 0.75,
+            radiusY: radius + expand * 0.75,
         };
         let sh = solid_brush(ctx, theme::c(0.0, 0.0, 0.0, alpha))?;
         unsafe {

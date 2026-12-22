@@ -345,9 +345,9 @@ impl GlassEngine {
             });
         }
 
-        // Expand input region slightly around the pill so border hover stays responsive,
-        // while keeping everything else on screen click-through.
-        let pad = 2.0;
+        // Expand the region to cover soft ambient shadows, refraction bleed, and alert halos
+        // without hard-clipping them. Click-through outside the pill is enforced by WM_NCHITTEST.
+        let pad = 14.0;
         let left = ((x - pad) * self.dpi_scale).floor() as i32;
         let top = ((y - pad) * self.dpi_scale).floor() as i32;
         let right = ((x + w + pad) * self.dpi_scale).ceil() as i32;
@@ -419,7 +419,9 @@ fn setup_backdrop_visual(
     h: f32,
 ) -> windows::core::Result<(SpriteVisual, CompositionRoundedRectangleGeometry)> {
     let host_brush = compositor.CreateHostBackdropBrush()?;
-    let effect: IGraphicsEffect = BlurEffect::new(20.0)?.into();
+    // Native Windows HostBackdropBrush with smooth Gaussian blur so real desktop content
+    // refracts softly through the translucent pill without any fake opaque scrim.
+    let effect: IGraphicsEffect = BlurEffect::new(26.0)?.into();
     let factory = compositor.CreateEffectFactory(&effect)?;
     let blur_brush = factory.CreateBrush()?;
     blur_brush.SetSourceParameter(&HSTRING::from("source"), &host_brush)?;

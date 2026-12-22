@@ -468,6 +468,11 @@ unsafe extern "system" fn wnd_proc(
             let dip_x = (lparam.0 & 0xFFFF) as i16 as f32 / rt.glass.dpi_scale;
             let dip_y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / rt.glass.dpi_scale;
             let target = rt.state.hit_test(dip_x, dip_y);
+            rt.state.pressed_target = if matches!(target, ActionTarget::None) {
+                None
+            } else {
+                Some(target)
+            };
 
             let draggable = matches!(target, ActionTarget::Pill);
             if draggable {
@@ -484,6 +489,7 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_LBUTTONUP => {
+            rt.state.pressed_target = None;
             if rt.state.dragging_volume {
                 rt.state.dragging_volume = false;
                 let _ = ReleaseCapture();

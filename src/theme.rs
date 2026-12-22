@@ -124,84 +124,154 @@ pub fn with_alpha(col: D2D1_COLOR_F, a: f32) -> D2D1_COLOR_F {
 pub fn palette(id: ThemeId) -> ThemePalette {
     match id {
         ThemeId::Obsidian => ThemePalette {
-            glass_rgb: (0.055, 0.071, 0.098),
-            glass_alpha_live: 0.54,
+            glass_rgb: (0.055, 0.071, 0.102),
+            glass_alpha_live: 0.42,
             glass_alpha_fallback: 0.88,
-            ink_primary: c(0.96, 0.97, 0.99, 0.98),
-            ink_secondary: c(0.66, 0.72, 0.79, 0.88),
-            accent: c(0.35, 0.78, 0.98, 1.0),
-            accent_soft: c(0.35, 0.78, 0.98, 0.20),
-            status_ok: c(0.20, 0.83, 0.60, 1.0),
-            status_warn: c(0.96, 0.62, 0.04, 1.0),
-            chip_bg: c(1.0, 1.0, 1.0, 0.09),
-            chip_border: c(1.0, 1.0, 1.0, 0.16),
-            hairline: c(1.0, 1.0, 1.0, 0.09),
-            meniscus_top: c(1.0, 1.0, 1.0, 0.18),
-            meniscus_bottom: c(1.0, 1.0, 1.0, 0.06),
-            rim_top: c(1.0, 1.0, 1.0, 0.44),
-            rim_mid: c(1.0, 1.0, 1.0, 0.14),
-            rim_bottom: c(1.0, 1.0, 1.0, 0.22),
-            shadow_alpha: 0.16,
+            ink_primary: c(0.97, 0.98, 1.0, 0.98),
+            ink_secondary: c(0.74, 0.80, 0.86, 0.92),
+            accent: c(0.38, 0.80, 0.99, 1.0),
+            accent_soft: c(0.38, 0.80, 0.99, 0.22),
+            status_ok: c(0.22, 0.86, 0.62, 1.0),
+            status_warn: c(0.98, 0.65, 0.10, 1.0),
+            chip_bg: c(1.0, 1.0, 1.0, 0.10),
+            chip_border: c(1.0, 1.0, 1.0, 0.18),
+            hairline: c(1.0, 1.0, 1.0, 0.10),
+            meniscus_top: c(1.0, 1.0, 1.0, 0.15),
+            meniscus_bottom: c(0.68, 0.86, 1.0, 0.07),
+            rim_top: c(1.0, 1.0, 1.0, 0.52),
+            rim_mid: c(1.0, 1.0, 1.0, 0.16),
+            rim_bottom: c(0.76, 0.88, 1.0, 0.26),
+            shadow_alpha: 0.13,
         },
         ThemeId::Frost => ThemePalette {
-            glass_rgb: (0.93, 0.955, 0.985),
-            glass_alpha_live: 0.76,
-            glass_alpha_fallback: 0.94,
-            ink_primary: c(0.055, 0.09, 0.15, 0.96),
-            ink_secondary: c(0.27, 0.34, 0.43, 0.92),
-            accent: c(0.04, 0.39, 0.81, 1.0),
-            accent_soft: c(0.04, 0.39, 0.81, 0.15),
-            status_ok: c(0.05, 0.56, 0.38, 1.0),
-            status_warn: c(0.76, 0.43, 0.02, 1.0),
-            chip_bg: c(0.06, 0.10, 0.18, 0.08),
-            chip_border: c(0.06, 0.10, 0.18, 0.16),
-            hairline: c(0.06, 0.10, 0.18, 0.11),
-            meniscus_top: c(1.0, 1.0, 1.0, 0.52),
-            meniscus_bottom: c(1.0, 1.0, 1.0, 0.18),
-            rim_top: c(1.0, 1.0, 1.0, 0.82),
-            rim_mid: c(0.70, 0.78, 0.88, 0.36),
-            rim_bottom: c(0.45, 0.55, 0.68, 0.32),
-            shadow_alpha: 0.14,
+            glass_rgb: (0.94, 0.96, 0.99),
+            glass_alpha_live: 0.62,
+            glass_alpha_fallback: 0.93,
+            ink_primary: c(0.05, 0.08, 0.14, 0.97),
+            ink_secondary: c(0.22, 0.29, 0.38, 0.94),
+            accent: c(0.03, 0.38, 0.82, 1.0),
+            accent_soft: c(0.03, 0.38, 0.82, 0.15),
+            status_ok: c(0.05, 0.55, 0.36, 1.0),
+            status_warn: c(0.74, 0.41, 0.02, 1.0),
+            chip_bg: c(0.05, 0.09, 0.18, 0.08),
+            chip_border: c(0.05, 0.09, 0.18, 0.16),
+            hairline: c(0.05, 0.09, 0.18, 0.11),
+            meniscus_top: c(1.0, 1.0, 1.0, 0.44),
+            meniscus_bottom: c(0.72, 0.84, 0.98, 0.16),
+            rim_top: c(1.0, 1.0, 1.0, 0.88),
+            rim_mid: c(0.74, 0.82, 0.92, 0.38),
+            rim_bottom: c(0.42, 0.54, 0.68, 0.34),
+            shadow_alpha: 0.11,
         },
         ThemeId::Graphite => ThemePalette {
-            glass_rgb: (0.09, 0.086, 0.105),
-            glass_alpha_live: 0.58,
+            glass_rgb: (0.09, 0.086, 0.108),
+            glass_alpha_live: 0.45,
             glass_alpha_fallback: 0.90,
-            ink_primary: c(0.97, 0.96, 0.95, 0.98),
-            ink_secondary: c(0.73, 0.70, 0.68, 0.88),
-            accent: c(0.96, 0.65, 0.14, 1.0),
-            accent_soft: c(0.96, 0.65, 0.14, 0.20),
-            status_ok: c(0.24, 0.82, 0.58, 1.0),
-            status_warn: c(0.96, 0.45, 0.35, 1.0),
-            chip_bg: c(1.0, 0.98, 0.95, 0.09),
-            chip_border: c(1.0, 0.98, 0.95, 0.16),
-            hairline: c(1.0, 0.98, 0.95, 0.09),
-            meniscus_top: c(1.0, 0.98, 0.95, 0.16),
-            meniscus_bottom: c(1.0, 0.98, 0.95, 0.05),
-            rim_top: c(1.0, 0.97, 0.92, 0.40),
-            rim_mid: c(1.0, 0.97, 0.92, 0.14),
-            rim_bottom: c(1.0, 0.97, 0.92, 0.22),
-            shadow_alpha: 0.17,
+            ink_primary: c(0.98, 0.97, 0.96, 0.98),
+            ink_secondary: c(0.78, 0.75, 0.73, 0.92),
+            accent: c(0.97, 0.67, 0.18, 1.0),
+            accent_soft: c(0.97, 0.67, 0.18, 0.21),
+            status_ok: c(0.24, 0.84, 0.60, 1.0),
+            status_warn: c(0.97, 0.47, 0.37, 1.0),
+            chip_bg: c(1.0, 0.98, 0.95, 0.10),
+            chip_border: c(1.0, 0.98, 0.95, 0.18),
+            hairline: c(1.0, 0.98, 0.95, 0.10),
+            meniscus_top: c(1.0, 0.98, 0.95, 0.14),
+            meniscus_bottom: c(1.0, 0.86, 0.68, 0.06),
+            rim_top: c(1.0, 0.97, 0.92, 0.48),
+            rim_mid: c(1.0, 0.97, 0.92, 0.15),
+            rim_bottom: c(1.0, 0.90, 0.78, 0.24),
+            shadow_alpha: 0.14,
         },
         ThemeId::Emerald => ThemePalette {
-            glass_rgb: (0.043, 0.090, 0.078),
-            glass_alpha_live: 0.56,
+            glass_rgb: (0.043, 0.092, 0.080),
+            glass_alpha_live: 0.44,
             glass_alpha_fallback: 0.89,
-            ink_primary: c(0.94, 0.98, 0.97, 0.98),
-            ink_secondary: c(0.61, 0.76, 0.71, 0.88),
-            accent: c(0.20, 0.83, 0.60, 1.0),
-            accent_soft: c(0.20, 0.83, 0.60, 0.20),
-            status_ok: c(0.35, 0.78, 0.98, 1.0),
-            status_warn: c(0.96, 0.62, 0.04, 1.0),
-            chip_bg: c(0.90, 1.0, 0.96, 0.09),
-            chip_border: c(0.90, 1.0, 0.96, 0.16),
-            hairline: c(0.90, 1.0, 0.96, 0.09),
-            meniscus_top: c(0.90, 1.0, 0.96, 0.17),
-            meniscus_bottom: c(0.90, 1.0, 0.96, 0.05),
-            rim_top: c(0.90, 1.0, 0.96, 0.42),
-            rim_mid: c(0.90, 1.0, 0.96, 0.14),
-            rim_bottom: c(0.90, 1.0, 0.96, 0.22),
-            shadow_alpha: 0.17,
+            ink_primary: c(0.95, 0.99, 0.97, 0.98),
+            ink_secondary: c(0.68, 0.82, 0.77, 0.92),
+            accent: c(0.22, 0.86, 0.62, 1.0),
+            accent_soft: c(0.22, 0.86, 0.62, 0.21),
+            status_ok: c(0.38, 0.80, 0.99, 1.0),
+            status_warn: c(0.97, 0.65, 0.08, 1.0),
+            chip_bg: c(0.90, 1.0, 0.96, 0.10),
+            chip_border: c(0.90, 1.0, 0.96, 0.18),
+            hairline: c(0.90, 1.0, 0.96, 0.10),
+            meniscus_top: c(0.92, 1.0, 0.97, 0.15),
+            meniscus_bottom: c(0.45, 0.92, 0.76, 0.07),
+            rim_top: c(0.92, 1.0, 0.97, 0.50),
+            rim_mid: c(0.92, 1.0, 0.97, 0.15),
+            rim_bottom: c(0.56, 0.94, 0.80, 0.24),
+            shadow_alpha: 0.14,
         },
+    }
+}
+
+pub fn interactive_fill(pal: &ThemePalette, is_light: bool, hovered: bool, pressed: bool) -> D2D1_COLOR_F {
+    if pressed {
+        if is_light {
+            c(0.05, 0.09, 0.18, 0.16)
+        } else {
+            c(1.0, 1.0, 1.0, 0.19)
+        }
+    } else if hovered {
+        if is_light {
+            c(0.05, 0.09, 0.18, 0.10)
+        } else {
+            c(1.0, 1.0, 1.0, 0.12)
+        }
+    } else {
+        pal.chip_bg
+    }
+}
+
+#[cfg(test)]
+fn rel_luminance(col: D2D1_COLOR_F) -> f32 {
+    let ch = |v: f32| {
+        if v <= 0.03928 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * ch(col.r) + 0.7152 * ch(col.g) + 0.0722 * ch(col.b)
+}
+
+#[cfg(test)]
+fn contrast_ratio(fg: D2D1_COLOR_F, bg: D2D1_COLOR_F) -> f32 {
+    let l1 = rel_luminance(fg);
+    let l2 = rel_luminance(bg);
+    let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_themes_keep_readable_contrast() {
+        for id in [
+            ThemeId::Obsidian,
+            ThemeId::Frost,
+            ThemeId::Graphite,
+            ThemeId::Emerald,
+        ] {
+            let p = palette(id);
+            let bg = c(p.glass_rgb.0, p.glass_rgb.1, p.glass_rgb.2, 1.0);
+            let primary = contrast_ratio(p.ink_primary, bg);
+            let secondary = contrast_ratio(p.ink_secondary, bg);
+            assert!(
+                primary >= 7.0,
+                "{:?} primary contrast too low: {:.2}",
+                id,
+                primary
+            );
+            assert!(
+                secondary >= 4.5,
+                "{:?} secondary contrast too low: {:.2}",
+                id,
+                secondary
+            );
+        }
     }
 }
