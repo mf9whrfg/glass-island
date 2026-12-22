@@ -272,13 +272,14 @@ impl GlassEngine {
         })?;
         target.SetRoot(&root)?;
 
-        // Build native frosted HostBackdropBrush visual for Material / Spatial.
-        // Liquid Glass stays crystal-clear via premultiplied DXGI alpha (no opaque backdrop fill).
+        // Build two native HostBackdropBrush visuals sharing one rounded clip geometry:
+        // - frosted (sigma 26.0) for Material / Spatial
+        // - light crystal blur (sigma 4.5) for Liquid Glass
         let (backdrop_visual, backdrop_clear_visual, backdrop_clip_geo, has_live_backdrop) =
             match setup_backdrop_visuals(&compositor, canvas_w_dip, canvas_h_dip) {
                 Ok((frosted, clear, geo)) => {
                     let _ = frosted.SetIsVisible(false);
-                    let _ = clear.SetIsVisible(false);
+                    let _ = clear.SetIsVisible(true);
                     let _ = root.Children()?.InsertAtTop(&frosted);
                     let _ = root.Children()?.InsertAtTop(&clear);
                     (Some(frosted), Some(clear), Some(geo), true)
@@ -376,13 +377,11 @@ impl GlassEngine {
             return;
         }
         self.backdrop_clear_mode = clear;
-        // Liquid Glass uses true DXGI alpha transparency in the center with refractive
-        // edges drawn directly on top; frosted HostBackdropBrush is only for Material/Spatial.
         if let Some(ref vis) = self.backdrop_visual {
             let _ = vis.SetIsVisible(!clear);
         }
         if let Some(ref vis) = self.backdrop_clear_visual {
-            let _ = vis.SetIsVisible(false);
+            let _ = vis.SetIsVisible(clear);
         }
     }
 
@@ -405,7 +404,7 @@ impl GlassEngine {
             let _ = vis.SetIsVisible(!self.backdrop_clear_mode);
         }
         if let Some(ref vis) = self.backdrop_clear_visual {
-            let _ = vis.SetIsVisible(false);
+            let _ = vis.SetIsVisible(self.backdrop_clear_mode);
         }
     }
 
@@ -462,8 +461,8 @@ fn setup_backdrop_visuals(
     frosted_vis.SetBrush(&frosted_brush)?;
     frosted_vis.SetClip(&frosted_clip)?;
 
-    // Subtle crystal blur (sigma 3.5) keeps desktop details clearly visible through Liquid Glass.
-    let clear_effect: IGraphicsEffect = BlurEffect::new(3.5)?.into();
+    // Subtle light blur (sigma 4.5) keeps Liquid Glass airy and readable while hollow shadow rings keep it clean.
+    let clear_effect: IGraphicsEffect = BlurEffect::new(4.5)?.into();
     let clear_factory = compositor.CreateEffectFactory(&clear_effect)?;
     let clear_brush = clear_factory.CreateBrush()?;
     clear_brush.SetSourceParameter(&HSTRING::from("source"), &host_brush)?;
