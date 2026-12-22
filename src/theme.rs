@@ -2,6 +2,71 @@ use serde::{Deserialize, Serialize};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum DesignStyle {
+    #[default]
+    LiquidGlass,
+    Material,
+    Spatial,
+}
+
+impl DesignStyle {
+    pub fn i18n_key(self) -> &'static str {
+        match self {
+            DesignStyle::LiquidGlass => "style_liquid",
+            DesignStyle::Material => "style_material",
+            DesignStyle::Spatial => "style_spatial",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct StyleTokens {
+    pub radius_collapsed: f32,
+    pub radius_collapsed_hover: f32,
+    pub radius_expanded: f32,
+    pub radius_tab: f32,
+    pub radius_chip: f32,
+    pub radius_row: f32,
+    pub tab_border: bool,
+    pub hover_glow_alpha: f32,
+}
+
+pub fn style_tokens(style: DesignStyle) -> StyleTokens {
+    match style {
+        DesignStyle::LiquidGlass => StyleTokens {
+            radius_collapsed: 17.0,
+            radius_collapsed_hover: 19.0,
+            radius_expanded: 22.0,
+            radius_tab: 11.0,
+            radius_chip: 9.0,
+            radius_row: 11.0,
+            tab_border: true,
+            hover_glow_alpha: 0.10,
+        },
+        DesignStyle::Material => StyleTokens {
+            radius_collapsed: 17.0,
+            radius_collapsed_hover: 19.0,
+            radius_expanded: 24.0,
+            radius_tab: 13.5,
+            radius_chip: 10.0,
+            radius_row: 14.0,
+            tab_border: false,
+            hover_glow_alpha: 0.0,
+        },
+        DesignStyle::Spatial => StyleTokens {
+            radius_collapsed: 17.0,
+            radius_collapsed_hover: 19.0,
+            radius_expanded: 28.0,
+            radius_tab: 13.5,
+            radius_chip: 14.0,
+            radius_row: 14.0,
+            tab_border: true,
+            hover_glow_alpha: 0.14,
+        },
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum ThemeId {
     #[default]
     Obsidian,

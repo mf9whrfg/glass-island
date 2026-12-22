@@ -38,7 +38,7 @@ use crate::indexer::{self, FileIndexer, ItemKind, SearchHit};
 use crate::media::{MediaController, MediaInfo};
 use crate::physics::IslandMotion;
 use crate::sysmon::SysMonitor;
-use crate::theme::{self, ThemeId, ThemePalette};
+use crate::theme::{self, DesignStyle, ThemeId, ThemePalette};
 use crate::timer::{
     format_elapsed, format_utc_offset_time, StopwatchState, TimerPhase, TimerState,
 };
@@ -165,8 +165,14 @@ pub enum ActionTarget {
     SearchCalcBanner,
     SearchRow(usize),
     ClipRow(usize),
+    ClipPin(usize),
+    ClipDelete(usize),
+    ClipClear,
+    ClipSearchBox,
+    ClipSearchClear,
     SetLang(Lang),
     SetTheme(ThemeId),
+    SetDesignStyle(DesignStyle),
     ToggleAutostart,
     ToggleSideDodge,
     ToggleAutoUpdate,
@@ -179,6 +185,11 @@ pub enum ActionTarget {
     AlertSearchClear,
     AlertPickRow(usize),
 }
+
+const SEARCH_VISIBLE_ROWS: usize = 6;
+const SEARCH_MAX_RESULTS: usize = 30;
+const CLIP_VISIBLE_ROWS: usize = 4;
+const MAX_RECENTS: usize = 6;
 
 const ZONE_PRESETS: &[(&str, i32)] = &[
     ("Лондон", 0),
@@ -208,7 +219,12 @@ pub struct AppState {
     pub calc_result: Option<String>,
     pub search_rows: Vec<SearchRow>,
     pub selected_idx: usize,
+    pub search_scroll: usize,
     pub caret_epoch: Instant,
+
+    pub clip_search_focused: bool,
+    pub clip_query: String,
+    pub clip_scroll: usize,
 
     pub alert_search_focused: bool,
     pub alert_query: String,
@@ -275,7 +291,11 @@ impl AppState {
             calc_result: None,
             search_rows: Vec::new(),
             selected_idx: 0,
+            search_scroll: 0,
             caret_epoch: Instant::now(),
+            clip_search_focused: false,
+            clip_query: String::new(),
+            clip_scroll: 0,
             alert_search_focused: false,
             alert_query: String::new(),
             alert_search_rows: Vec::new(),
@@ -346,12 +366,19 @@ impl AppState {
             self.alert_search_focused = false;
             self.alert_query.clear();
         }
+        if tab != ActiveTab::Clipboard {
+            self.clip_search_focused = false;
+        }
         self.sysmon.set_gpu_polling(tab == ActiveTab::System);
         if tab == ActiveTab::Search {
             self.selected_idx = 0;
+            self.search_scroll = 0;
             self.caret_epoch = Instant::now();
             self.refresh_search();
             self.motion.sel_y.snap(0.0);
+        } else if tab == ActiveTab::Clipboard {
+            self.clip_scroll = 0;
+            self.caret_epoch = Instant::now();
         } else if tab == ActiveTab::System {
             self.sysmon.refresh_cache();
         }
@@ -397,14 +424,22 @@ impl AppState {
                 self.motion.expand_alpha.set_target(0.0);
                 self.motion.top_y.set_target(8.0);
                 let uk = self.config.lang == Lang::Uk;
+                let tok = theme::style_tokens(self.config.design_style);
                 if hud_active {
                     self.motion.width.set_target(280.0);
                     self.motion.height.set_target(38.0);
-                    self.motion.radius.set_target(19.0);
+                    self.motion.radius.set_target(tok.radius_collapsed_hover);
                 } else if self.hovered {
-                    self.motion.width.set_target(if uk { 326.0 } else { 256.0 });
+                    let target_w = if self.media_info.has_session {
+                        if uk { 352.0 } else { 286.0 }
+                    } else if uk {
+                        326.0
+                    } else {
+                        256.0
+                    };
+                    self.motion.width.set_target(target_w);
                     self.motion.height.set_target(38.0);
-                    self.motion.radius.set_target(19.0);
+                    self.motion.radius.set_target(tok.radius_collapsed_hover);
                 } else {
                     let target_w = if uk {
                         if self.media_info.has_session && self.media_info.is_playing {
@@ -419,14 +454,15 @@ impl AppState {
                     };
                     self.motion.width.set_target(target_w);
                     self.motion.height.set_target(34.0);
-                    self.motion.radius.set_target(17.0);
+                    self.motion.radius.set_target(tok.radius_collapsed);
                 }
             }
             IslandMode::Expanded => {
                 self.motion.expand_alpha.set_target(1.0);
                 self.motion.top_y.set_target(10.0);
                 self.motion.width.set_target(604.0);
-                self.motion.radius.set_target(22.0);
+                let tok = theme::style_tokens(self.config.design_style);
+                self.motion.radius.set_target(tok.radius_expanded);
                 self.motion.tab_x.set_target((self.active_tab as usize) as f32);
 
                 let target_h = match self.active_tab {
@@ -446,21 +482,102 @@ impl AppState {
                         TimeSubTab::Stopwatch => 238.0,
                         TimeSubTab::WorldClock => 286.0,
                     },
-                    ActiveTab::Clipboard => 256.0,
+                    ActiveTab::Clipboard => 286.0,
                     ActiveTab::Settings => {
                         if self.config.lang == Lang::Uk {
-                            354.0
+                            392.0
                         } else {
-                            316.0
+                            354.0
                         }
                     }
                 };
                 self.motion.height.set_target(target_h);
                 if self.active_tab == ActiveTab::Search {
-                    self.motion.sel_y.set_target(self.selected_idx as f32 * 43.0);
+                    self.ensure_search_scroll();
+                    let rel = self.selected_idx.saturating_sub(self.search_scroll);
+                    self.motion.sel_y.set_target(rel as f32 * 43.0);
                 }
             }
         }
+    }
+
+    pub fn ensure_search_scroll(&mut self) {
+        let len = self.search_rows.len();
+        if len <= SEARCH_VISIBLE_ROWS {
+            self.search_scroll = 0;
+            return;
+        }
+        let max_scroll = len - SEARCH_VISIBLE_ROWS;
+        if self.selected_idx < self.search_scroll {
+            self.search_scroll = self.selected_idx;
+        } else if self.selected_idx >= self.search_scroll + SEARCH_VISIBLE_ROWS {
+            self.search_scroll = self.selected_idx + 1 - SEARCH_VISIBLE_ROWS;
+        }
+        self.search_scroll = self.search_scroll.min(max_scroll);
+    }
+
+    pub fn scroll_search(&mut self, delta_rows: isize) {
+        let len = self.search_rows.len();
+        if len <= SEARCH_VISIBLE_ROWS {
+            self.search_scroll = 0;
+            return;
+        }
+        let max_scroll = (len - SEARCH_VISIBLE_ROWS) as isize;
+        let next = (self.search_scroll as isize + delta_rows).clamp(0, max_scroll) as usize;
+        self.search_scroll = next;
+        // Keep selection inside visible viewport so keyboard navigation feels natural.
+        if self.selected_idx < self.search_scroll {
+            self.selected_idx = self.search_scroll;
+        } else if self.selected_idx >= self.search_scroll + SEARCH_VISIBLE_ROWS {
+            self.selected_idx = self.search_scroll + SEARCH_VISIBLE_ROWS - 1;
+        }
+        self.sync_targets();
+    }
+
+    pub fn scroll_clipboard(&mut self, delta_rows: isize) {
+        let len = self.clipboard.filtered_indices(&self.clip_query).len();
+        if len <= CLIP_VISIBLE_ROWS {
+            self.clip_scroll = 0;
+            return;
+        }
+        let max_scroll = (len - CLIP_VISIBLE_ROWS) as isize;
+        self.clip_scroll = (self.clip_scroll as isize + delta_rows).clamp(0, max_scroll) as usize;
+    }
+
+    pub fn copy_search_selection(&mut self) -> bool {
+        let text = if let Some(ref res) = self.calc_result {
+            if self.search_rows.is_empty() {
+                Some(res.clone())
+            } else {
+                match self.search_rows.get(self.selected_idx) {
+                    Some(SearchRow::Hit(h)) => Some(h.full_path.clone()),
+                    Some(SearchRow::Command(c)) => Some(c.cmd.to_string()),
+                    None => Some(res.clone()),
+                }
+            }
+        } else {
+            match self.search_rows.get(self.selected_idx) {
+                Some(SearchRow::Hit(h)) => Some(h.full_path.clone()),
+                Some(SearchRow::Command(c)) => Some(c.cmd.to_string()),
+                None => None,
+            }
+        };
+        if let Some(val) = text {
+            if self.clipboard.copy_to_clipboard(self.hwnd, &val) {
+                self.show_toast(format!("{}: {}", tr(self.config.lang, "toast_copied"), val));
+                return true;
+            }
+        }
+        false
+    }
+
+    fn record_recent(&mut self, path: &str) {
+        self.config
+            .recent_paths
+            .retain(|p| !p.eq_ignore_ascii_case(path));
+        self.config.recent_paths.insert(0, path.to_string());
+        self.config.recent_paths.truncate(MAX_RECENTS);
+        config::save(&self.config);
     }
 
     pub fn refresh_search(&mut self) {
@@ -475,12 +592,26 @@ impl AppState {
                 .map(SearchRow::Command)
                 .collect();
         } else {
-            let hits = self.indexer.search(q, 6);
-            self.search_rows = hits.into_iter().map(SearchRow::Hit).collect();
+            let mut rows = Vec::new();
+            let mut seen_paths: Vec<String> = Vec::new();
+            if q.is_empty() {
+                for p in &self.config.recent_paths {
+                    seen_paths.push(p.to_lowercase());
+                    rows.push(SearchRow::Hit(hit_from_path(p)));
+                }
+            }
+            let hits = self.indexer.search(q, SEARCH_MAX_RESULTS);
+            for h in hits {
+                if !seen_paths.iter().any(|s| s == &h.full_path.to_lowercase()) {
+                    rows.push(SearchRow::Hit(h));
+                }
+            }
+            self.search_rows = rows;
         }
         if self.selected_idx >= self.search_rows.len() {
             self.selected_idx = 0;
         }
+        self.ensure_search_scroll();
         self.sync_targets();
     }
 
@@ -503,6 +634,7 @@ impl AppState {
                 if reveal_folder {
                     indexer::reveal_in_explorer(&path);
                 } else {
+                    self.record_recent(&path);
                     indexer::open_path(&path);
                 }
                 self.set_mode(IslandMode::Collapsed);
@@ -654,6 +786,8 @@ impl AppState {
                     || next_media.is_playing != self.media_info.is_playing
                     || next_media.title != self.media_info.title
                     || next_media.artist != self.media_info.artist
+                    || (next_media.position_sec - self.media_info.position_sec).abs() > 0.5
+                    || (next_media.duration_sec - self.media_info.duration_sec).abs() > 0.5
                 {
                     self.media_info = next_media;
                     self.sync_targets();
@@ -693,6 +827,9 @@ impl AppState {
 
         if (self.media_info.has_session && self.media_info.is_playing)
             || (self.mode == IslandMode::Expanded && self.active_tab == ActiveTab::Search)
+            || (self.mode == IslandMode::Expanded
+                && self.active_tab == ActiveTab::Clipboard
+                && self.clip_search_focused)
             || (self.mode == IslandMode::Expanded
                 && self.active_tab == ActiveTab::Settings
                 && self.alert_search_focused)
@@ -854,10 +991,13 @@ impl AppState {
         let cy = pill.y + pill.h * 0.5;
         let t = self.start_time.elapsed().as_secs_f32();
         let uk_alerts = self.config.lang == Lang::Uk;
+        let show_mini_media = self.hovered && self.media_info.has_session;
         let track_max_w = if uk_alerts {
-            (pill.w * 0.5 - 64.0 - 20.0).max(46.0)
+            let right_reserve = if show_mini_media { 88.0 } else { 64.0 };
+            (pill.w * 0.5 - right_reserve - 10.0).max(40.0)
         } else {
-            pill.w - 110.0
+            let right_reserve = if show_mini_media { 126.0 } else { 110.0 };
+            (pill.w - right_reserve).max(48.0)
         };
 
         if self.media_info.has_session && self.media_info.is_playing {
@@ -986,34 +1126,121 @@ impl AppState {
             )?;
         }
 
-        let (right_txt, right_color) =
-            if self.timer.phase == TimerPhase::Running || self.timer.phase == TimerPhase::Paused {
-                let col = if self.timer.phase == TimerPhase::Running {
-                    pal.status_ok
-                } else {
-                    pal.status_warn
-                };
-                (self.timer.formatted(), col)
-            } else if self.stopwatch.running {
-                (self.stopwatch.formatted_short(), pal.accent)
-            } else {
-                (format!("CPU {}%", self.sysmon.stats.cpu_pct), pal.ink_secondary)
+        if show_mini_media {
+            let btn_size = 22.0f32;
+            let btn_y = pill.y + (pill.h - btn_size) * 0.5;
+            let right_edge = pill.x + pill.w - 10.0;
+            let next_r = Rect {
+                x: right_edge - btn_size,
+                y: btn_y,
+                w: btn_size,
+                h: btn_size,
             };
+            let play_r = Rect {
+                x: next_r.x - btn_size - 2.0,
+                y: btn_y,
+                w: btn_size,
+                h: btn_size,
+            };
+            let prev_r = Rect {
+                x: play_r.x - btn_size - 2.0,
+                y: btn_y,
+                w: btn_size,
+                h: btn_size,
+            };
+            let hover_bg = solid_brush(ctx, pal.chip_bg)?;
+            for (r, target, icon) in [
+                (prev_r, ActionTarget::MediaPrev, MediaIcon::Prev),
+                (
+                    play_r,
+                    ActionTarget::MediaPlayPause,
+                    if self.media_info.is_playing {
+                        MediaIcon::Pause
+                    } else {
+                        MediaIcon::Play
+                    },
+                ),
+                (next_r, ActionTarget::MediaNext, MediaIcon::Next),
+            ] {
+                let over = r.contains(self.cursor_x, self.cursor_y);
+                if over {
+                    unsafe {
+                        ctx.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: r.d2d(),
+                                radiusX: 6.0,
+                                radiusY: 6.0,
+                            },
+                            &hover_bg,
+                        );
+                    }
+                }
+                let col = if over {
+                    pal.accent
+                } else {
+                    pal.ink_primary
+                };
+                draw_media_icon(ctx, factory, r, icon, col)?;
+                self.hit_zones.push((r, target));
+            }
+        } else {
+            let (right_txt, right_color) =
+                if self.timer.phase == TimerPhase::Running || self.timer.phase == TimerPhase::Paused
+                {
+                    let col = if self.timer.phase == TimerPhase::Running {
+                        pal.status_ok
+                    } else {
+                        pal.status_warn
+                    };
+                    (self.timer.formatted(), col)
+                } else if self.stopwatch.running {
+                    (self.stopwatch.formatted_short(), pal.accent)
+                } else {
+                    (
+                        format!("CPU {}%", self.sysmon.stats.cpu_pct),
+                        pal.ink_secondary,
+                    )
+                };
 
-        draw_text_aligned(
-            ctx,
-            &glass.dwrite,
-            &glass.formats.pill_secondary,
-            &right_txt,
-            Rect {
-                x: pill.x + pill.w - 86.0,
-                y: pill.y,
-                w: 72.0,
-                h: pill.h,
-            },
-            right_color,
-            DWRITE_TEXT_ALIGNMENT_TRAILING,
-        )?;
+            draw_text_aligned(
+                ctx,
+                &glass.dwrite,
+                &glass.formats.pill_secondary,
+                &right_txt,
+                Rect {
+                    x: pill.x + pill.w - 86.0,
+                    y: pill.y,
+                    w: 72.0,
+                    h: pill.h,
+                },
+                right_color,
+                DWRITE_TEXT_ALIGNMENT_TRAILING,
+            )?;
+        }
+
+        if self.media_info.has_session && self.media_info.duration_sec > 0.0 {
+            let frac = (self.media_info.position_sec / self.media_info.duration_sec)
+                .clamp(0.0, 1.0) as f32;
+            let bar_w = (pill.w - 28.0) * frac;
+            if bar_w > 1.0 {
+                let bar_bg = solid_brush(ctx, theme::with_alpha(pal.accent, 0.72))?;
+                unsafe {
+                    ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: pill.x + 14.0,
+                                top: pill.y + pill.h - 2.5,
+                                right: pill.x + 14.0 + bar_w,
+                                bottom: pill.y + pill.h - 0.5,
+                            },
+                            radiusX: 1.0,
+                            radiusY: 1.0,
+                        },
+                        &bar_bg,
+                    );
+                }
+            }
+        }
         Ok(())
     }
 
@@ -1038,22 +1265,34 @@ impl AppState {
         let tab_y = pill.y + 9.0;
         let tab_x0 = pill.x + 14.0;
 
+        let tok = theme::style_tokens(self.config.design_style);
         let active_capsule = Rect {
             x: tab_x0 + self.motion.tab_x.value * tab_w,
             y: tab_y,
             w: tab_w - 4.0,
             h: 27.0,
         };
-        let cap_brush = solid_brush(ctx, pal.accent_soft)?;
+        let cap_color = match self.config.design_style {
+            DesignStyle::Material => theme::with_alpha(pal.accent, 0.24),
+            DesignStyle::Spatial => theme::with_alpha(pal.accent, 0.20),
+            DesignStyle::LiquidGlass => pal.accent_soft,
+        };
+        let cap_brush = solid_brush(ctx, cap_color)?;
+        let cap_rr = D2D1_ROUNDED_RECT {
+            rect: active_capsule.d2d(),
+            radiusX: tok.radius_tab,
+            radiusY: tok.radius_tab,
+        };
         unsafe {
-            ctx.FillRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: active_capsule.d2d(),
-                    radiusX: 10.0,
-                    radiusY: 10.0,
-                },
-                &cap_brush,
-            );
+            ctx.FillRoundedRectangle(&cap_rr, &cap_brush);
+            if tok.tab_border {
+                let rim_col = match self.config.design_style {
+                    DesignStyle::Spatial => theme::c(1.0, 1.0, 1.0, 0.28),
+                    _ => theme::with_alpha(pal.accent, 0.34),
+                };
+                let rim_b = solid_brush(ctx, rim_col)?;
+                ctx.DrawRoundedRectangle(&cap_rr, &rim_b, 0.85, None);
+            }
         }
 
         for (i, (label, tab)) in tabs.iter().enumerate() {
@@ -1510,10 +1749,19 @@ impl AppState {
                 DWRITE_TEXT_ALIGNMENT_CENTER,
             )?;
         } else {
+            let total = self.search_rows.len();
+            let has_scroll = total > SEARCH_VISIBLE_ROWS;
+            let row_w = if has_scroll {
+                pill.w - 28.0
+            } else {
+                pill.w - 20.0
+            };
+
+            let tok_s = theme::style_tokens(self.config.design_style);
             let sel_rect = Rect {
                 x: pill.x + 10.0,
                 y: cursor_top + self.motion.sel_y.value,
-                w: pill.w - 20.0,
+                w: row_w,
                 h: 39.0,
             };
             let sel_brush = solid_brush(ctx, pal.chip_bg)?;
@@ -1521,26 +1769,32 @@ impl AppState {
             unsafe {
                 let rr = D2D1_ROUNDED_RECT {
                     rect: sel_rect.d2d(),
-                    radiusX: 10.0,
-                    radiusY: 10.0,
+                    radiusX: tok_s.radius_row,
+                    radiusY: tok_s.radius_row,
                 };
                 ctx.FillRoundedRectangle(&rr, &sel_brush);
-                ctx.DrawRoundedRectangle(&rr, &sel_stroke, 1.0, None);
+                if tok_s.tab_border {
+                    ctx.DrawRoundedRectangle(&rr, &sel_stroke, 1.0, None);
+                }
             }
 
-            let row_count = self.search_rows.len().min(6);
-            for i in 0..row_count {
-                let ry = cursor_top + i as f32 * 43.0;
+            let visible_count = total
+                .saturating_sub(self.search_scroll)
+                .min(SEARCH_VISIBLE_ROWS);
+            for slot in 0..visible_count {
+                let real_idx = self.search_scroll + slot;
+                let ry = cursor_top + slot as f32 * 43.0;
                 let row_rect = Rect {
                     x: pill.x + 10.0,
                     y: ry,
-                    w: pill.w - 20.0,
+                    w: row_w,
                     h: 39.0,
                 };
-                self.hit_zones.push((row_rect, ActionTarget::SearchRow(i)));
-                let is_sel = i == self.selected_idx;
+                self.hit_zones
+                    .push((row_rect, ActionTarget::SearchRow(real_idx)));
+                let is_sel = real_idx == self.selected_idx;
 
-                let (title, sub, kind) = match &self.search_rows[i] {
+                let (title, sub, kind) = match &self.search_rows[real_idx] {
                     SearchRow::Hit(h) => (h.name.as_str(), h.dir.as_str(), Some(h.kind)),
                     SearchRow::Command(c) => (c.cmd, tr(lang, c.desc_key), None),
                 };
@@ -1600,6 +1854,20 @@ impl AppState {
                         DWRITE_TEXT_ALIGNMENT_TRAILING,
                     )?;
                 }
+            }
+
+            if has_scroll {
+                let track_h = SEARCH_VISIBLE_ROWS as f32 * 43.0 - 4.0;
+                draw_scrollbar(
+                    ctx,
+                    pill.x + pill.w - 12.0,
+                    cursor_top,
+                    track_h,
+                    total,
+                    SEARCH_VISIBLE_ROWS,
+                    self.search_scroll,
+                    pal,
+                )?;
             }
         }
 
@@ -2349,6 +2617,154 @@ impl AppState {
         pal: &ThemePalette,
     ) -> windows::core::Result<()> {
         let lang = self.config.lang;
+        let pad_x = 16.0;
+        let clear_w = 82.0;
+        let filter_rect = Rect {
+            x: pill.x + pad_x,
+            y: pill.y + 52.0,
+            w: pill.w - pad_x * 2.0 - clear_w - 8.0,
+            h: 32.0,
+        };
+        let clear_rect = Rect {
+            x: filter_rect.x + filter_rect.w + 8.0,
+            y: filter_rect.y,
+            w: clear_w,
+            h: 32.0,
+        };
+
+        let box_bg = solid_brush(
+            ctx,
+            if self.clip_search_focused {
+                pal.accent_soft
+            } else {
+                pal.chip_bg
+            },
+        )?;
+        let box_border = solid_brush(
+            ctx,
+            if self.clip_search_focused {
+                pal.accent
+            } else {
+                pal.chip_border
+            },
+        )?;
+        unsafe {
+            let rr = D2D1_ROUNDED_RECT {
+                rect: filter_rect.d2d(),
+                radiusX: 8.0,
+                radiusY: 8.0,
+            };
+            ctx.FillRoundedRectangle(&rr, &box_bg);
+            ctx.DrawRoundedRectangle(&rr, &box_border, 1.0, None);
+        }
+
+        draw_search_icon(
+            ctx,
+            filter_rect.x + 12.0,
+            filter_rect.y + filter_rect.h * 0.5,
+            pal.ink_secondary,
+        )?;
+        let text_x = filter_rect.x + 28.0;
+        let text_w = filter_rect.w - 58.0;
+        if self.clip_query.is_empty() {
+            draw_text_aligned(
+                ctx,
+                &glass.dwrite,
+                &glass.formats.row_sub,
+                tr(lang, "clip_search_placeholder"),
+                Rect {
+                    x: text_x,
+                    y: filter_rect.y,
+                    w: text_w,
+                    h: filter_rect.h,
+                },
+                theme::with_alpha(pal.ink_secondary, 0.78),
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?;
+            if self.clip_search_focused {
+                draw_caret(ctx, text_x, filter_rect.y + 7.0, self.caret_epoch, pal.accent)?;
+            }
+        } else {
+            let layout = make_text_layout_opts(
+                &glass.dwrite,
+                &glass.formats.row_sub,
+                &self.clip_query,
+                text_w,
+                filter_rect.h,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                false,
+            )?;
+            let brush = solid_brush(ctx, pal.ink_primary)?;
+            unsafe {
+                ctx.DrawTextLayout(
+                    D2D_POINT_2F {
+                        x: text_x,
+                        y: filter_rect.y,
+                    },
+                    &layout,
+                    &brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                );
+            }
+            if self.clip_search_focused {
+                let caret_dx = caret_x_at_end(&layout, &self.clip_query);
+                draw_caret(
+                    ctx,
+                    (text_x + caret_dx).min(text_x + text_w),
+                    filter_rect.y + 7.0,
+                    self.caret_epoch,
+                    pal.accent,
+                )?;
+            }
+            let x_rect = Rect {
+                x: filter_rect.x + filter_rect.w - 26.0,
+                y: filter_rect.y + 4.0,
+                w: 24.0,
+                h: 24.0,
+            };
+            draw_text_aligned(
+                ctx,
+                &glass.dwrite,
+                &glass.formats.row_sub,
+                "×",
+                x_rect,
+                pal.ink_secondary,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            )?;
+            self.hit_zones.push((x_rect, ActionTarget::ClipSearchClear));
+        }
+        self.hit_zones
+            .push((filter_rect, ActionTarget::ClipSearchBox));
+
+        let clear_bg = solid_brush(ctx, pal.chip_bg)?;
+        let clear_enabled = !self.clipboard.items.is_empty();
+        unsafe {
+            ctx.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: clear_rect.d2d(),
+                    radiusX: 8.0,
+                    radiusY: 8.0,
+                },
+                &clear_bg,
+            );
+        }
+        draw_text_aligned(
+            ctx,
+            &glass.dwrite,
+            &glass.formats.badge,
+            tr(lang, "clip_clear"),
+            clear_rect,
+            if clear_enabled {
+                pal.ink_primary
+            } else {
+                theme::with_alpha(pal.ink_secondary, 0.5)
+            },
+            DWRITE_TEXT_ALIGNMENT_CENTER,
+        )?;
+        if clear_enabled {
+            self.hit_zones.push((clear_rect, ActionTarget::ClipClear));
+        }
+
         if self.clipboard.items.is_empty() {
             draw_text_wrapped(
                 ctx,
@@ -2357,7 +2773,7 @@ impl AppState {
                 tr(lang, "clip_empty"),
                 Rect {
                     x: pill.x + 24.0,
-                    y: pill.y + 96.0,
+                    y: pill.y + 122.0,
                     w: pill.w - 48.0,
                     h: 48.0,
                 },
@@ -2367,36 +2783,111 @@ impl AppState {
             return Ok(());
         }
 
+        let filtered = self.clipboard.filtered_indices(&self.clip_query);
+        if filtered.is_empty() {
+            draw_text_wrapped(
+                ctx,
+                &glass.dwrite,
+                &glass.formats.row_sub,
+                tr(lang, "clip_no_matches"),
+                Rect {
+                    x: pill.x + 24.0,
+                    y: pill.y + 122.0,
+                    w: pill.w - 48.0,
+                    h: 48.0,
+                },
+                pal.ink_secondary,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            )?;
+            return Ok(());
+        }
+
+        let max_scroll = filtered.len().saturating_sub(CLIP_VISIBLE_ROWS);
+        if self.clip_scroll > max_scroll {
+            self.clip_scroll = max_scroll;
+        }
+        let has_scroll = filtered.len() > CLIP_VISIBLE_ROWS;
+        let row_w = if has_scroll {
+            pill.w - 40.0
+        } else {
+            pill.w - 32.0
+        };
+        let list_top = pill.y + 96.0;
         let row_bg = solid_brush(ctx, pal.chip_bg)?;
-        let max_rows = self.clipboard.items.len().min(4);
-        for i in 0..max_rows {
+        let pin_border = solid_brush(ctx, theme::with_alpha(pal.accent, 0.55))?;
+        let visible_count = filtered
+            .len()
+            .saturating_sub(self.clip_scroll)
+            .min(CLIP_VISIBLE_ROWS);
+
+        let tok_c = theme::style_tokens(self.config.design_style);
+        for slot in 0..visible_count {
+            let real_idx = filtered[self.clip_scroll + slot];
+            let item = &self.clipboard.items[real_idx];
             let r = Rect {
                 x: pill.x + 16.0,
-                y: pill.y + 56.0 + i as f32 * 46.0,
-                w: pill.w - 32.0,
-                h: 38.0,
+                y: list_top + slot as f32 * 44.0,
+                w: row_w,
+                h: 37.0,
             };
             unsafe {
-                ctx.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: r.d2d(),
-                        radiusX: 10.0,
-                        radiusY: 10.0,
-                    },
-                    &row_bg,
-                );
+                let rr = D2D1_ROUNDED_RECT {
+                    rect: r.d2d(),
+                    radiusX: tok_c.radius_row,
+                    radiusY: tok_c.radius_row,
+                };
+                ctx.FillRoundedRectangle(&rr, &row_bg);
+                if item.pinned {
+                    ctx.DrawRoundedRectangle(&rr, &pin_border, 1.0, None);
+                }
             }
-            let single_line = self.clipboard.items[i].replace(['\r', '\n', '\t'], " ");
+
+            let pin_r = Rect {
+                x: r.x + 4.0,
+                y: r.y + 4.0,
+                w: 28.0,
+                h: 29.0,
+            };
+            let pin_col = if item.pinned {
+                pal.accent
+            } else {
+                theme::with_alpha(pal.ink_secondary, 0.65)
+            };
+            draw_pin_dot(ctx, pin_r.x + 14.0, pin_r.y + 14.5, item.pinned, pin_col)?;
+            self.hit_zones.push((pin_r, ActionTarget::ClipPin(real_idx)));
+
+            let del_r = Rect {
+                x: r.x + r.w - 30.0,
+                y: r.y + 4.0,
+                w: 26.0,
+                h: 29.0,
+            };
+            let row_hover = r.contains(self.cursor_x, self.cursor_y);
+            let del_col = if del_r.contains(self.cursor_x, self.cursor_y) {
+                pal.status_warn
+            } else if row_hover {
+                pal.ink_secondary
+            } else {
+                theme::with_alpha(pal.ink_secondary, 0.45)
+            };
+
+            let single_line = item.text.replace(['\r', '\n', '\t'], " ");
+            let copy_r = Rect {
+                x: r.x + 34.0,
+                y: r.y,
+                w: r.w - 66.0,
+                h: r.h,
+            };
             draw_text_aligned(
                 ctx,
                 &glass.dwrite,
                 &glass.formats.row_title,
                 &single_line,
                 Rect {
-                    x: r.x + 12.0,
-                    y: r.y,
-                    w: r.w - 92.0,
-                    h: r.h,
+                    x: copy_r.x,
+                    y: copy_r.y,
+                    w: copy_r.w - 52.0,
+                    h: copy_r.h,
                 },
                 pal.ink_primary,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
@@ -2407,15 +2898,44 @@ impl AppState {
                 &glass.formats.badge,
                 tr(lang, "copy"),
                 Rect {
-                    x: r.x + r.w - 72.0,
-                    y: r.y,
-                    w: 60.0,
-                    h: r.h,
+                    x: copy_r.x + copy_r.w - 54.0,
+                    y: copy_r.y,
+                    w: 50.0,
+                    h: copy_r.h,
                 },
-                pal.accent,
+                if row_hover {
+                    pal.accent
+                } else {
+                    theme::with_alpha(pal.accent, 0.72)
+                },
                 DWRITE_TEXT_ALIGNMENT_TRAILING,
             )?;
-            self.hit_zones.push((r, ActionTarget::ClipRow(i)));
+            draw_text_aligned(
+                ctx,
+                &glass.dwrite,
+                &glass.formats.row_title,
+                "×",
+                del_r,
+                del_col,
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            )?;
+            self.hit_zones.push((copy_r, ActionTarget::ClipRow(real_idx)));
+            self.hit_zones
+                .push((del_r, ActionTarget::ClipDelete(real_idx)));
+        }
+
+        if has_scroll {
+            let track_h = CLIP_VISIBLE_ROWS as f32 * 44.0 - 7.0;
+            draw_scrollbar(
+                ctx,
+                pill.x + pill.w - 16.0,
+                list_top,
+                track_h,
+                filtered.len(),
+                CLIP_VISIBLE_ROWS,
+                self.clip_scroll,
+                pal,
+            )?;
         }
         Ok(())
     }
@@ -2847,8 +3367,61 @@ impl AppState {
             self.hit_zones.push((r, ActionTarget::SetTheme(*th)));
         }
 
+        // Row 2b: Design style selector
+        let r2b_y = pill.y + 130.0 + extra_y;
+        draw_text_aligned(
+            ctx,
+            &glass.dwrite,
+            &glass.formats.pill_secondary,
+            tr(lang, "set_style"),
+            Rect {
+                x: x0,
+                y: r2b_y,
+                w: 110.0,
+                h: 28.0,
+            },
+            pal.ink_secondary,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+        )?;
+        let styles = [
+            DesignStyle::LiquidGlass,
+            DesignStyle::Material,
+            DesignStyle::Spatial,
+        ];
+        let tok = theme::style_tokens(self.config.design_style);
+        let style_r = tok.radius_chip;
+        for (i, st) in styles.iter().enumerate() {
+            let r = Rect {
+                x: x0 + 116.0 + i as f32 * 149.0,
+                y: r2b_y,
+                w: 141.0,
+                h: 28.0,
+            };
+            let act = self.config.design_style == *st;
+            unsafe {
+                ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: r.d2d(),
+                        radiusX: style_r,
+                        radiusY: style_r,
+                    },
+                    if act { &active_bg } else { &chip_bg },
+                );
+            }
+            draw_text_aligned(
+                ctx,
+                &glass.dwrite,
+                &glass.formats.pill_secondary,
+                tr(lang, st.i18n_key()),
+                r,
+                if act { pal.accent } else { pal.ink_primary },
+                DWRITE_TEXT_ALIGNMENT_CENTER,
+            )?;
+            self.hit_zones.push((r, ActionTarget::SetDesignStyle(*st)));
+        }
+
         // Row 3: Feature toggles
-        let r3_y = pill.y + 134.0 + extra_y;
+        let r3_y = pill.y + 172.0 + extra_y;
         let toggles = [
             (
                 tr(lang, "set_autostart"),
@@ -2899,13 +3472,13 @@ impl AppState {
         draw_hairline(
             ctx,
             pill.x + 14.0,
-            pill.y + 182.0 + extra_y,
+            pill.y + 220.0 + extra_y,
             pill.x + pill.w - 14.0,
             pal.hairline,
         )?;
 
         // Row 4: Updater & Center actions
-        let r4_y = pill.y + 196.0 + extra_y;
+        let r4_y = pill.y + 234.0 + extra_y;
         let upd_text = match self.updater.status() {
             UpdateStatus::Idle => format!("{} v{}", tr(lang, "upd_idle"), APP_VERSION),
             UpdateStatus::Checking => tr(lang, "upd_checking").to_string(),
@@ -2982,7 +3555,7 @@ impl AppState {
         self.hit_zones.push((ctr_btn, ActionTarget::CenterIsland));
 
         // Row 5: Support / Donations
-        let r5_y = pill.y + 238.0 + extra_y;
+        let r5_y = pill.y + 276.0 + extra_y;
         draw_text_aligned(
             ctx,
             &glass.dwrite,
@@ -3162,6 +3735,208 @@ fn draw_pill_shell(
     pal: &ThemePalette,
     has_live_backdrop: bool,
 ) -> windows::core::Result<()> {
+    let style = state.config.design_style;
+    let tok = theme::style_tokens(style);
+    let rr = D2D1_ROUNDED_RECT {
+        rect: pill.d2d(),
+        radiusX: radius,
+        radiusY: radius,
+    };
+    let alert_rim =
+        state.config.lang == Lang::Uk && state.alerts.snapshot.status == AlertStatus::Active;
+
+    match style {
+        DesignStyle::Material => {
+            // Material 3 Expressive: soft ambient elevation + tonal HCT-like container fill,
+            // no glass meniscus, no cursor glare, no heavy outer border.
+            for (expand, dy, alpha) in [
+                (9.0f32, 6.0f32, pal.shadow_alpha * 0.50),
+                (4.0, 3.0, pal.shadow_alpha * 0.85),
+                (1.5, 1.5, pal.shadow_alpha * 0.65),
+            ] {
+                let sr = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: pill.x - expand,
+                        top: pill.y - expand * 0.2 + dy,
+                        right: pill.x + pill.w + expand,
+                        bottom: pill.y + pill.h + expand * 0.75 + dy,
+                    },
+                    radiusX: radius + expand * 0.45,
+                    radiusY: radius + expand * 0.45,
+                };
+                let sh = solid_brush(ctx, theme::c(0.0, 0.0, 0.0, alpha))?;
+                unsafe {
+                    ctx.FillRoundedRectangle(&sr, &sh);
+                }
+            }
+            let (r, g, b) = pal.glass_rgb;
+            let tint = 0.075f32;
+            let surf = theme::c(
+                r * (1.0 - tint) + pal.accent.r * tint,
+                g * (1.0 - tint) + pal.accent.g * tint,
+                b * (1.0 - tint) + pal.accent.b * tint,
+                0.97,
+            );
+            let body_brush = solid_brush(ctx, surf)?;
+            unsafe {
+                ctx.FillRoundedRectangle(&rr, &body_brush);
+                if alert_rim {
+                    let ab = solid_brush(ctx, theme::c(0.95, 0.32, 0.32, 0.76))?;
+                    ctx.DrawRoundedRectangle(&rr, &ab, 1.25, None);
+                } else {
+                    let subtle = solid_brush(ctx, theme::with_alpha(pal.chip_border, 0.42))?;
+                    ctx.DrawRoundedRectangle(&rr, &subtle, 0.75, None);
+                }
+            }
+            return Ok(());
+        }
+        DesignStyle::Spatial => {
+            // visionOS Spatial UI: soft ambient occlusion depth halo + adaptive frosted glass,
+            // concentrated top specular rim + inset bevel + gaze-like hover glow.
+            for (expand, dy, alpha) in [
+                (12.0f32, 7.0f32, pal.shadow_alpha * 0.42),
+                (6.0, 4.0, pal.shadow_alpha * 0.72),
+                (2.5, 2.0, pal.shadow_alpha * 0.65),
+            ] {
+                let sr = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: pill.x - expand,
+                        top: pill.y - expand * 0.25 + dy,
+                        right: pill.x + pill.w + expand,
+                        bottom: pill.y + pill.h + expand * 0.9 + dy,
+                    },
+                    radiusX: radius + expand * 0.85,
+                    radiusY: radius + expand * 0.85,
+                };
+                let sh = solid_brush(ctx, theme::c(0.0, 0.0, 0.0, alpha))?;
+                unsafe {
+                    ctx.FillRoundedRectangle(&sr, &sh);
+                }
+            }
+            let body_alpha = if has_live_backdrop {
+                (pal.glass_alpha_live - 0.06).max(0.42)
+            } else {
+                (pal.glass_alpha_fallback - 0.05).max(0.80)
+            };
+            let (r, g, b) = pal.glass_rgb;
+            let body_brush = solid_brush(ctx, theme::c(r, g, b, body_alpha))?;
+            unsafe {
+                ctx.FillRoundedRectangle(&rr, &body_brush);
+            }
+            // Diagonal ambient luminance wash.
+            let wash = linear_brush(
+                ctx,
+                D2D_POINT_2F {
+                    x: pill.x,
+                    y: pill.y,
+                },
+                D2D_POINT_2F {
+                    x: pill.x + pill.w,
+                    y: pill.y + pill.h,
+                },
+                &[
+                    D2D1_GRADIENT_STOP {
+                        position: 0.0,
+                        color: theme::with_alpha(pal.meniscus_top, (pal.meniscus_top.a * 1.25).min(0.42)),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 0.48,
+                        color: theme::c(1.0, 1.0, 1.0, 0.03),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 1.0,
+                        color: theme::with_alpha(pal.accent, 0.07),
+                    },
+                ],
+            )?;
+            unsafe {
+                ctx.FillRoundedRectangle(&rr, &wash);
+            }
+            // Gaze hover glow pooling beneath cursor.
+            if state.motion.hover.value > 0.02 {
+                let gaze = radial_brush(
+                    ctx,
+                    D2D_POINT_2F {
+                        x: state.cursor_x,
+                        y: state.cursor_y,
+                    },
+                    pill.w * 0.36,
+                    pill.h * 0.72,
+                    &[
+                        D2D1_GRADIENT_STOP {
+                            position: 0.0,
+                            color: theme::c(1.0, 1.0, 1.0, tok.hover_glow_alpha * state.motion.hover.value),
+                        },
+                        D2D1_GRADIENT_STOP {
+                            position: 1.0,
+                            color: theme::c(1.0, 1.0, 1.0, 0.0),
+                        },
+                    ],
+                )?;
+                unsafe {
+                    ctx.FillRoundedRectangle(&rr, &gaze);
+                }
+            }
+            // Concentrated top-edge specular rim + inset polished bevel ring.
+            let outer_rim = linear_brush(
+                ctx,
+                D2D_POINT_2F {
+                    x: pill.x,
+                    y: pill.y,
+                },
+                D2D_POINT_2F {
+                    x: pill.x,
+                    y: pill.y + pill.h,
+                },
+                &[
+                    D2D1_GRADIENT_STOP {
+                        position: 0.0,
+                        color: if alert_rim {
+                            theme::c(0.96, 0.36, 0.36, 0.84)
+                        } else {
+                            theme::with_alpha(pal.rim_top, (pal.rim_top.a * 1.35).min(0.95))
+                        },
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 0.24,
+                        color: if alert_rim {
+                            theme::c(0.94, 0.27, 0.27, 0.36)
+                        } else {
+                            theme::with_alpha(pal.rim_mid, (pal.rim_mid.a * 1.45).min(0.45))
+                        },
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 1.0,
+                        color: if alert_rim {
+                            theme::c(0.94, 0.27, 0.27, 0.44)
+                        } else {
+                            theme::with_alpha(pal.rim_bottom, (pal.rim_bottom.a * 1.15).min(0.42))
+                        },
+                    },
+                ],
+            )?;
+            let inner_rr = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: pill.x + 1.4,
+                    top: pill.y + 1.4,
+                    right: pill.x + pill.w - 1.4,
+                    bottom: pill.y + pill.h - 1.4,
+                },
+                radiusX: (radius - 1.4).max(2.0),
+                radiusY: (radius - 1.4).max(2.0),
+            };
+            let inner_rim = solid_brush(ctx, theme::c(1.0, 1.0, 1.0, 0.16))?;
+            unsafe {
+                ctx.DrawRoundedRectangle(&rr, &outer_rim, 1.3, None);
+                ctx.DrawRoundedRectangle(&inner_rr, &inner_rim, 0.75, None);
+            }
+            return Ok(());
+        }
+        DesignStyle::LiquidGlass => {}
+    }
+
+    // Apple Liquid Glass (iOS 26 / macOS Tahoe): convex meniscus lens, cursor-tracking
+    // optical refraction sheen, and dual-stage specular rim (outer bleed + crisp glint).
     for (expand, dy, alpha) in [
         (5.0f32, 4.0f32, pal.shadow_alpha),
         (2.0, 2.0, pal.shadow_alpha + 0.04),
@@ -3189,11 +3964,6 @@ fn draw_pill_shell(
     };
     let (r, g, b) = pal.glass_rgb;
     let body_brush = solid_brush(ctx, theme::c(r, g, b, body_alpha))?;
-    let rr = D2D1_ROUNDED_RECT {
-        rect: pill.d2d(),
-        radiusX: radius,
-        radiusY: radius,
-    };
     unsafe {
         ctx.FillRoundedRectangle(&rr, &body_brush);
     }
@@ -3214,8 +3984,12 @@ fn draw_pill_shell(
                 color: pal.meniscus_top,
             },
             D2D1_GRADIENT_STOP {
-                position: 0.36,
+                position: 0.28,
                 color: theme::with_alpha(pal.meniscus_top, 0.02),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 0.85,
+                color: theme::with_alpha(pal.meniscus_bottom, pal.meniscus_bottom.a * 0.5),
             },
             D2D1_GRADIENT_STOP {
                 position: 1.0,
@@ -3234,12 +4008,12 @@ fn draw_pill_shell(
                 x: state.cursor_x,
                 y: state.cursor_y,
             },
-            pill.w * 0.42,
-            pill.h * 0.85,
+            pill.w * 0.44,
+            pill.h * 0.88,
             &[
                 D2D1_GRADIENT_STOP {
                     position: 0.0,
-                    color: theme::c(1.0, 1.0, 1.0, 0.09 * state.motion.hover.value),
+                    color: theme::c(1.0, 1.0, 1.0, tok.hover_glow_alpha * state.motion.hover.value),
                 },
                 D2D1_GRADIENT_STOP {
                     position: 1.0,
@@ -3252,29 +4026,33 @@ fn draw_pill_shell(
         }
     }
 
-    let alert_rim =
-        state.config.lang == Lang::Uk && state.alerts.snapshot.status == AlertStatus::Active;
+    // Soft outer dispersion bleed + sharp specular Fresnel rim following cursor side.
+    let glint_x = if state.motion.hover.value > 0.05 {
+        state.cursor_x.clamp(pill.x, pill.x + pill.w)
+    } else {
+        pill.x + pill.w * 0.25
+    };
     let rim = linear_brush(
         ctx,
         D2D_POINT_2F {
-            x: pill.x,
+            x: glint_x,
             y: pill.y,
         },
         D2D_POINT_2F {
-            x: pill.x + pill.w,
+            x: pill.x + pill.w - (glint_x - pill.x),
             y: pill.y + pill.h,
         },
         &[
             D2D1_GRADIENT_STOP {
                 position: 0.0,
                 color: if alert_rim {
-                    theme::c(0.96, 0.36, 0.36, 0.65)
+                    theme::c(0.96, 0.36, 0.36, 0.72)
                 } else {
                     pal.rim_top
                 },
             },
             D2D1_GRADIENT_STOP {
-                position: 0.45,
+                position: 0.42,
                 color: if alert_rim {
                     theme::c(0.94, 0.27, 0.27, 0.26)
                 } else {
@@ -3284,14 +4062,23 @@ fn draw_pill_shell(
             D2D1_GRADIENT_STOP {
                 position: 1.0,
                 color: if alert_rim {
-                    theme::c(0.94, 0.27, 0.27, 0.38)
+                    theme::c(0.94, 0.27, 0.27, 0.42)
                 } else {
                     pal.rim_bottom
                 },
             },
         ],
     )?;
+    let bleed_brush = solid_brush(
+        ctx,
+        if alert_rim {
+            theme::c(0.94, 0.27, 0.27, 0.16)
+        } else {
+            theme::with_alpha(pal.rim_top, pal.rim_top.a * 0.22)
+        },
+    )?;
     unsafe {
+        ctx.DrawRoundedRectangle(&rr, &bleed_brush, 2.4, None);
         ctx.DrawRoundedRectangle(&rr, &rim, 1.15, None);
     }
     Ok(())
@@ -3929,4 +4716,111 @@ pub fn zone_preset(idx: usize) -> Option<WorldZone> {
         label: (*city).to_string(),
         offset_minutes: *off,
     })
+}
+
+fn hit_from_path(path: &str) -> SearchHit {
+    let p = std::path::Path::new(path);
+    let name = p
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(path)
+        .to_string();
+    let dir = p
+        .parent()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_string();
+    let ext = p
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let kind = if matches!(ext.as_str(), "exe" | "lnk" | "bat" | "cmd" | "url") {
+        ItemKind::App
+    } else if ext.is_empty() {
+        ItemKind::Folder
+    } else {
+        ItemKind::File
+    };
+    SearchHit {
+        name,
+        dir,
+        full_path: path.to_string(),
+        kind,
+        score: i32::MAX,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_scrollbar(
+    ctx: &ID2D1DeviceContext,
+    x: f32,
+    y: f32,
+    track_h: f32,
+    total: usize,
+    visible: usize,
+    scroll: usize,
+    pal: &ThemePalette,
+) -> windows::core::Result<()> {
+    if total <= visible || track_h <= 12.0 {
+        return Ok(());
+    }
+    let track_brush = solid_brush(ctx, theme::with_alpha(pal.ink_secondary, 0.14))?;
+    let thumb_brush = solid_brush(ctx, theme::with_alpha(pal.ink_secondary, 0.52))?;
+    let thumb_h = (track_h * (visible as f32 / total as f32)).max(24.0);
+    let max_scroll = (total - visible) as f32;
+    let frac = (scroll as f32 / max_scroll).clamp(0.0, 1.0);
+    let thumb_y = y + (track_h - thumb_h) * frac;
+    unsafe {
+        ctx.FillRoundedRectangle(
+            &D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: x,
+                    top: y,
+                    right: x + 4.0,
+                    bottom: y + track_h,
+                },
+                radiusX: 2.0,
+                radiusY: 2.0,
+            },
+            &track_brush,
+        );
+        ctx.FillRoundedRectangle(
+            &D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: x,
+                    top: thumb_y,
+                    right: x + 4.0,
+                    bottom: thumb_y + thumb_h,
+                },
+                radiusX: 2.0,
+                radiusY: 2.0,
+            },
+            &thumb_brush,
+        );
+    }
+    Ok(())
+}
+
+fn draw_pin_dot(
+    ctx: &ID2D1DeviceContext,
+    cx: f32,
+    cy: f32,
+    pinned: bool,
+    color: D2D1_COLOR_F,
+) -> windows::core::Result<()> {
+    let brush = solid_brush(ctx, color)?;
+    let ellipse = windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+        point: D2D_POINT_2F { x: cx, y: cy },
+        radiusX: if pinned { 4.2 } else { 3.6 },
+        radiusY: if pinned { 4.2 } else { 3.6 },
+    };
+    unsafe {
+        if pinned {
+            ctx.FillEllipse(&ellipse, &brush);
+        } else {
+            ctx.DrawEllipse(&ellipse, &brush, 1.4, None);
+        }
+    }
+    Ok(())
 }

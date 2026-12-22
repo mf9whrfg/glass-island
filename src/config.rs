@@ -8,7 +8,7 @@ use windows::Win32::System::Registry::{
 };
 
 use crate::i18n::Lang;
-use crate::theme::ThemeId;
+use crate::theme::{DesignStyle, ThemeId};
 
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const VALUE_NAME: &str = "GlassIsland";
@@ -33,12 +33,16 @@ pub struct Config {
     pub glass_opacity: f32,
     pub lang: Lang,
     pub theme: ThemeId,
+    #[serde(default)]
+    pub design_style: DesignStyle,
     pub side_button_dodge: bool,
     pub auto_update: bool,
     pub update_url: String,
     pub extra_timezones: Vec<WorldZone>,
     #[serde(default = "default_alert_region")]
     pub alert_region: String,
+    #[serde(default)]
+    pub recent_paths: Vec<String>,
 }
 
 impl Default for Config {
@@ -49,6 +53,7 @@ impl Default for Config {
             glass_opacity: 0.54,
             lang: Lang::Ru,
             theme: ThemeId::Obsidian,
+            design_style: DesignStyle::LiquidGlass,
             side_button_dodge: true,
             auto_update: true,
             update_url: DEFAULT_UPDATE_URL.to_string(),
@@ -63,6 +68,7 @@ impl Default for Config {
                 },
             ],
             alert_region: default_alert_region(),
+            recent_paths: Vec::new(),
         }
     }
 }

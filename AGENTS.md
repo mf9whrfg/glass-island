@@ -35,12 +35,12 @@ Native Windows 10/11 Liquid Glass overlay HUD written in Rust (`stable-x86_64-pc
   cargo build --release
   ```
 - Verify `cargo test` passes with `0 failed` and `cargo build --release` finishes with `0 warnings`.
-- Stop any running instance, copy `target\release\glass-island.exe` to `C:\Users\user\Desktop\GlassIsland.exe`, relaunch it, and verify memory stays near `20-30 MB` Private:
+- Stop any running instance, copy `target\release\glass-island.exe` to `D:\Desktop\GlassIsland.exe`, relaunch it, and verify memory stays near `20-30 MB` Private:
   ```powershell
   Stop-Process -Name GlassIsland -Force -ErrorAction SilentlyContinue
   Start-Sleep -Milliseconds 300
-  Copy-Item target\release\glass-island.exe C:\Users\user\Desktop\GlassIsland.exe -Force
-  Start-Process C:\Users\user\Desktop\GlassIsland.exe
+  Copy-Item target\release\glass-island.exe D:\Desktop\GlassIsland.exe -Force
+  Start-Process D:\Desktop\GlassIsland.exe
   Start-Sleep -Milliseconds 800
   Get-Process GlassIsland | Select-Object Name, Id, @{N='PrivateMB';E={[math]::Round($_.PrivateMemorySize64/1MB,1)}}, @{N='WorkingSetMB';E={[math]::Round($_.WorkingSet64/1MB,1)}}
   ```

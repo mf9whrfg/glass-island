@@ -55,7 +55,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
     SW_SHOWNOACTIVATE, WM_ACTIVATE, WM_APP, WM_CHAR, WM_CLIPBOARDUPDATE, WM_CREATE, WM_DESTROY,
     WM_DISPLAYCHANGE, WM_HOTKEY, WM_INPUT, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCHITTEST, WM_QUIT, WM_RBUTTONUP,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCHITTEST, WM_QUIT,
+    WM_RBUTTONUP,
     WM_SETICON, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_POPUP,
 };
@@ -433,9 +434,34 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_MOUSEWHEEL => {
             let delta = ((wparam.0 >> 16) & 0xFFFF) as i16;
-            let step = if delta > 0 { 0.05 } else { -0.05 };
-            rt.state.adjust_volume(step);
+            if rt.state.mode == IslandMode::Expanded && rt.state.active_tab == ActiveTab::Search {
+                let rows = if delta > 0 { -1 } else { 1 };
+                rt.state.scroll_search(rows);
+            } else if rt.state.mode == IslandMode::Expanded
+                && rt.state.active_tab == ActiveTab::Clipboard
+            {
+                let rows = if delta > 0 { -1 } else { 1 };
+                rt.state.scroll_clipboard(rows);
+            } else {
+                let step = if delta > 0 { 0.05 } else { -0.05 };
+                rt.state.adjust_volume(step);
+            }
             rt.dirty = true;
+            LRESULT(0)
+        }
+        WM_MBUTTONDOWN => {
+            if rt.state.mode == IslandMode::Collapsed {
+                let dip_x = (lparam.0 & 0xFFFF) as i16 as f32 / rt.glass.dpi_scale;
+                let dip_y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32 / rt.glass.dpi_scale;
+                if rt.state.current_pill_rect().contains(dip_x, dip_y) {
+                    rt.state.volume = rt.state.audio.toggle_mute();
+                    rt.state.motion.vol_fill.set_target(rt.state.volume.level);
+                    rt.state.volume_hud_until =
+                        Some(Instant::now() + Duration::from_millis(1450));
+                    rt.state.sync_targets();
+                    rt.dirty = true;
+                }
+            }
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
@@ -558,8 +584,16 @@ unsafe extern "system" fn wnd_proc(
                         if rt.state.active_tab == ActiveTab::Search {
                             rt.state.query.push(ch);
                             rt.state.selected_idx = 0;
+                            rt.state.search_scroll = 0;
                             rt.state.caret_epoch = Instant::now();
                             rt.state.refresh_search();
+                            rt.dirty = true;
+                        } else if rt.state.active_tab == ActiveTab::Clipboard
+                            && rt.state.clip_search_focused
+                        {
+                            rt.state.clip_query.push(ch);
+                            rt.state.clip_scroll = 0;
+                            rt.state.caret_epoch = Instant::now();
                             rt.dirty = true;
                         } else if rt.state.active_tab == ActiveTab::Settings
                             && rt.state.config.lang == crate::i18n::Lang::Uk
@@ -822,14 +856,36 @@ fn handle_click(rt: &mut AppRuntime, target: ActionTarget, dip_x: f32) {
             }
         }
         ActionTarget::ClipRow(i) => {
-            if let Some(txt) = rt.state.clipboard.items.get(i).cloned() {
-                if rt.state.clipboard.copy_to_clipboard(rt.state.hwnd, &txt) {
+            if let Some(item) = rt.state.clipboard.items.get(i).cloned() {
+                if rt.state.clipboard.copy_to_clipboard(rt.state.hwnd, &item.text) {
                     rt.state
                         .show_toast(tr(rt.state.config.lang, "toast_copied"));
                     rt.state.set_mode(IslandMode::Collapsed);
                     set_activatable(rt.state.hwnd, false);
                 }
             }
+        }
+        ActionTarget::ClipPin(i) => {
+            rt.state.clipboard.toggle_pin(i);
+            rt.state.clip_scroll = 0;
+        }
+        ActionTarget::ClipDelete(i) => {
+            rt.state.clipboard.remove(i);
+        }
+        ActionTarget::ClipClear => {
+            rt.state.clipboard.clear_unpinned();
+            rt.state.clip_scroll = 0;
+            rt.state
+                .show_toast(tr(rt.state.config.lang, "clip_cleared"));
+        }
+        ActionTarget::ClipSearchBox => {
+            rt.state.clip_search_focused = true;
+            rt.state.caret_epoch = Instant::now();
+        }
+        ActionTarget::ClipSearchClear => {
+            rt.state.clip_query.clear();
+            rt.state.clip_scroll = 0;
+            rt.state.caret_epoch = Instant::now();
         }
         ActionTarget::SetLang(lang) => {
             rt.state.config.lang = lang;
@@ -843,6 +899,11 @@ fn handle_click(rt: &mut AppRuntime, target: ActionTarget, dip_x: f32) {
         ActionTarget::SetTheme(th) => {
             rt.state.config.theme = th;
             config::save(&rt.state.config);
+        }
+        ActionTarget::SetDesignStyle(st) => {
+            rt.state.config.design_style = st;
+            config::save(&rt.state.config);
+            rt.state.sync_targets();
         }
         ActionTarget::ToggleAutostart => {
             rt.state.toggle_autostart();
@@ -915,6 +976,18 @@ fn handle_keydown(rt: &mut AppRuntime, vk: u16) {
             rt.state.close_alert_search();
             return;
         }
+        if rt.state.mode == IslandMode::Expanded
+            && rt.state.active_tab == ActiveTab::Clipboard
+            && rt.state.clip_search_focused
+        {
+            if !rt.state.clip_query.is_empty() {
+                rt.state.clip_query.clear();
+                rt.state.clip_scroll = 0;
+            } else {
+                rt.state.clip_search_focused = false;
+            }
+            return;
+        }
         rt.state.set_mode(IslandMode::Collapsed);
         set_activatable(rt.state.hwnd, false);
         return;
@@ -977,6 +1050,26 @@ fn handle_keydown(rt: &mut AppRuntime, vk: u16) {
         return;
     }
 
+    if rt.state.active_tab == ActiveTab::Clipboard && rt.state.clip_search_focused {
+        if vk == VK_BACK.0 {
+            if ctrl {
+                rt.state.clip_query.clear();
+            } else {
+                rt.state.clip_query.pop();
+            }
+            rt.state.clip_scroll = 0;
+            rt.state.caret_epoch = Instant::now();
+        } else if ctrl && vk == b'V' as u16 {
+            if let Some(txt) = clipboard::read_clipboard_text(rt.state.hwnd) {
+                let clean = txt.replace(['\r', '\n'], " ");
+                rt.state.clip_query.push_str(&clean);
+                rt.state.clip_scroll = 0;
+                rt.state.caret_epoch = Instant::now();
+            }
+        }
+        return;
+    }
+
     if rt.state.active_tab != ActiveTab::Search {
         return;
     }
@@ -988,17 +1081,20 @@ fn handle_keydown(rt: &mut AppRuntime, vk: u16) {
             rt.state.query.pop();
         }
         rt.state.selected_idx = 0;
+        rt.state.search_scroll = 0;
         rt.state.caret_epoch = Instant::now();
         rt.state.refresh_search();
     } else if vk == VK_DOWN.0 {
         if !rt.state.search_rows.is_empty() {
             rt.state.selected_idx = (rt.state.selected_idx + 1) % rt.state.search_rows.len();
+            rt.state.ensure_search_scroll();
             rt.state.sync_targets();
         }
     } else if vk == VK_UP.0 {
         if !rt.state.search_rows.is_empty() {
             let len = rt.state.search_rows.len();
             rt.state.selected_idx = (rt.state.selected_idx + len - 1) % len;
+            rt.state.ensure_search_scroll();
             rt.state.sync_targets();
         }
     } else if vk == VK_RETURN.0 {
@@ -1006,11 +1102,14 @@ fn handle_keydown(rt: &mut AppRuntime, vk: u16) {
         if rt.state.mode == IslandMode::Collapsed {
             set_activatable(rt.state.hwnd, false);
         }
+    } else if ctrl && vk == b'C' as u16 {
+        rt.state.copy_search_selection();
     } else if ctrl && vk == b'V' as u16 {
         if let Some(txt) = clipboard::read_clipboard_text(rt.state.hwnd) {
             let clean = txt.replace(['\r', '\n'], " ");
             rt.state.query.push_str(&clean);
             rt.state.selected_idx = 0;
+            rt.state.search_scroll = 0;
             rt.state.caret_epoch = Instant::now();
             rt.state.refresh_search();
         }

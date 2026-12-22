@@ -13,6 +13,8 @@ pub struct MediaInfo {
     pub title: String,
     pub artist: String,
     pub is_playing: bool,
+    pub position_sec: f64,
+    pub duration_sec: f64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -150,10 +152,25 @@ fn query_current(
         return MediaInfo::default();
     }
 
+    let (position_sec, duration_sec) = session
+        .GetTimelineProperties()
+        .ok()
+        .map(|tl| {
+            let start = tl.StartTime().map(|d| d.Duration).unwrap_or(0);
+            let end = tl.EndTime().map(|d| d.Duration).unwrap_or(0);
+            let pos = tl.Position().map(|d| d.Duration).unwrap_or(0);
+            let dur = ((end - start).max(0) as f64) / 10_000_000.0;
+            let cur = (((pos - start).max(0) as f64) / 10_000_000.0).min(dur);
+            (cur, dur)
+        })
+        .unwrap_or((0.0, 0.0));
+
     MediaInfo {
         has_session: true,
         title,
         artist,
         is_playing,
+        position_sec,
+        duration_sec,
     }
 }

@@ -208,6 +208,22 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         (Lang::En, "set_theme") => "Theme",
         (Lang::Uk, "set_theme") => "Тема",
 
+        (Lang::Ru, "set_style") => "Дизайн",
+        (Lang::En, "set_style") => "Design",
+        (Lang::Uk, "set_style") => "Дизайн",
+
+        (Lang::Ru, "style_liquid") => "Liquid Glass",
+        (Lang::En, "style_liquid") => "Liquid Glass",
+        (Lang::Uk, "style_liquid") => "Liquid Glass",
+
+        (Lang::Ru, "style_material") => "Material",
+        (Lang::En, "style_material") => "Material",
+        (Lang::Uk, "style_material") => "Material",
+
+        (Lang::Ru, "style_spatial") => "Spatial UI",
+        (Lang::En, "style_spatial") => "Spatial UI",
+        (Lang::Uk, "style_spatial") => "Spatial UI",
+
         (Lang::Ru, "set_autostart") => "Автозапуск",
         (Lang::En, "set_autostart") => "Autostart",
         (Lang::Uk, "set_autostart") => "Автозапуск",
@@ -366,6 +382,22 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         (Lang::En, "toast_reindex") => "Reindexing files...",
         (Lang::Uk, "toast_reindex") => "Переіндексація файлів...",
 
+        (Lang::Ru, "clip_search_placeholder") => "Фильтр буфера...",
+        (Lang::En, "clip_search_placeholder") => "Filter clipboard...",
+        (Lang::Uk, "clip_search_placeholder") => "Фільтр буфера...",
+
+        (Lang::Ru, "clip_clear") => "Очистить",
+        (Lang::En, "clip_clear") => "Clear",
+        (Lang::Uk, "clip_clear") => "Очистити",
+
+        (Lang::Ru, "clip_cleared") => "Буфер очищен",
+        (Lang::En, "clip_cleared") => "Clipboard cleared",
+        (Lang::Uk, "clip_cleared") => "Буфер очищено",
+
+        (Lang::Ru, "clip_no_matches") => "Ничего не найдено",
+        (Lang::En, "clip_no_matches") => "No matches found",
+        (Lang::Uk, "clip_no_matches") => "Нічого не знайдено",
+
         _ => "",
     }
 }
@@ -385,6 +417,14 @@ mod tests {
                 "tab_clip",
                 "tab_settings",
                 "check_updates",
+                "clip_search_placeholder",
+                "clip_clear",
+                "clip_cleared",
+                "clip_no_matches",
+                "set_style",
+                "style_liquid",
+                "style_material",
+                "style_spatial",
             ] {
                 assert!(!tr(lang, key).is_empty());
             }
