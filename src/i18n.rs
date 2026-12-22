@@ -324,6 +324,14 @@ pub fn tr(lang: Lang, key: &str) -> &'static str {
         (Lang::En, "unit_hr") => "h",
         (Lang::Uk, "unit_hr") => "г",
 
+        (Lang::Ru, "alert_banner_on") => "Воздушная тревога!",
+        (Lang::En, "alert_banner_on") => "Air raid alert!",
+        (Lang::Uk, "alert_banner_on") => "Повітряна тривога!",
+
+        (Lang::Ru, "alert_banner_off") => "Отбой тревоги",
+        (Lang::En, "alert_banner_off") => "All clear",
+        (Lang::Uk, "alert_banner_off") => "Відбій тривоги",
+
         (Lang::Ru, "on") => "Вкл",
         (Lang::En, "on") => "On",
         (Lang::Uk, "on") => "Увімк",

@@ -232,6 +232,7 @@ pub struct AppState {
     pub alert_search_rows: Vec<AlertSearchHit>,
     pub alert_selected_idx: usize,
     pub alert_history_open: bool,
+    pub alert_banner: Option<(bool, String, Instant)>,
 
     pub volume: VolumeState,
     pub volume_hud_until: Option<Instant>,
@@ -303,6 +304,7 @@ impl AppState {
             alert_search_rows: Vec::new(),
             alert_selected_idx: 0,
             alert_history_open: false,
+            alert_banner: None,
             volume,
             volume_hud_until: None,
             toast: None,
@@ -357,6 +359,8 @@ impl AppState {
             self.alert_search_focused = false;
             self.alert_query.clear();
             self.alert_history_open = false;
+        } else {
+            self.alert_banner = None;
         }
         self.sysmon
             .set_gpu_polling(next == IslandMode::Expanded && self.active_tab == ActiveTab::System);
@@ -411,6 +415,18 @@ impl AppState {
         self.alert_history_open = !self.alert_history_open;
     }
 
+    pub fn trigger_alert_banner(&mut self, is_active: bool) {
+        self.alert_banner = Some((
+            is_active,
+            self.alerts.snapshot.region_short.clone(),
+            Instant::now(),
+        ));
+        if self.mode == IslandMode::Collapsed {
+            self.motion.trigger_jelly_impulse(0.95);
+            self.sync_targets();
+        }
+    }
+
     pub fn refresh_alert_search(&mut self) {
         self.alert_search_rows = self.alerts.search_locations(&self.alert_query, 5);
         if self.alert_selected_idx >= self.alert_search_rows.len() {
@@ -437,7 +453,11 @@ impl AppState {
                 self.motion.top_y.set_target(8.0);
                 let uk = self.config.lang == Lang::Uk;
                 let tok = theme::style_tokens(self.config.design_style);
-                if hud_active {
+                if uk && self.alert_banner.is_some() {
+                    self.motion.width.set_target(444.0);
+                    self.motion.height.set_target(54.0);
+                    self.motion.radius.set_target(26.0);
+                } else if hud_active {
                     self.motion.width.set_target(280.0);
                     self.motion.height.set_target(38.0);
                     self.motion.radius.set_target(tok.radius_collapsed_hover);
@@ -833,12 +853,32 @@ impl AppState {
             self.updater.check_now(self.config.update_url.clone(), false);
         }
 
-        if self.config.lang == Lang::Uk && self.alerts.refresh_cache() {
-            needs_redraw = true;
+        if let Some((_, _, started)) = &self.alert_banner {
+            if now.duration_since(*started).as_secs_f32() >= 6.5 {
+                self.alert_banner = None;
+                self.sync_targets();
+                needs_redraw = true;
+            }
+        }
+
+        if self.config.lang == Lang::Uk {
+            let prev_status = self.alerts.snapshot.status;
+            let prev_key = self.alerts.snapshot.api_key.clone();
+            if self.alerts.refresh_cache() {
+                let next_status = self.alerts.snapshot.status;
+                if self.alerts.snapshot.api_key == prev_key
+                    && ((prev_status == AlertStatus::Clear && next_status == AlertStatus::Active)
+                        || (prev_status == AlertStatus::Active && next_status == AlertStatus::Clear))
+                {
+                    self.trigger_alert_banner(next_status == AlertStatus::Active);
+                }
+                needs_redraw = true;
+            }
         }
 
         if (self.media_info.has_session && self.media_info.is_playing)
             || (self.config.lang == Lang::Uk && self.alerts.snapshot.status == AlertStatus::Active)
+            || self.alert_banner.is_some()
             || (self.mode == IslandMode::Expanded && self.active_tab == ActiveTab::Search)
             || (self.mode == IslandMode::Expanded
                 && self.active_tab == ActiveTab::Clipboard
@@ -985,6 +1025,87 @@ impl AppState {
                 DWRITE_TEXT_ALIGNMENT_TRAILING,
             )?;
             return Ok(());
+        }
+
+        if let Some((is_active, ref region, _)) = self.alert_banner {
+            if self.config.lang == Lang::Uk {
+                let t = self.start_time.elapsed().as_secs_f32();
+                let st = if is_active {
+                    AlertStatus::Active
+                } else {
+                    AlertStatus::Clear
+                };
+                let ac = alert_palette(self.config.theme, st, pal);
+                let cy = pill.y + pill.h * 0.5;
+                let icon_cx = pill.x + 26.0;
+                if is_active {
+                    draw_alert_radar_dot(ctx, icon_cx, cy, t, ac.dot)?;
+                } else {
+                    let halo_b = solid_brush(ctx, theme::with_alpha(ac.dot, 0.20))?;
+                    unsafe {
+                        ctx.FillEllipse(
+                            &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: icon_cx, y: cy },
+                                radiusX: 11.0,
+                                radiusY: 11.0,
+                            },
+                            &halo_b,
+                        );
+                    }
+                    draw_alert_shield_icon(ctx, factory, icon_cx, cy, ac.dot)?;
+                }
+                let title_key = if is_active {
+                    "alert_banner_on"
+                } else {
+                    "alert_banner_off"
+                };
+                let text_x = pill.x + 48.0;
+                let text_w = (pill.w - 116.0).max(120.0);
+                draw_text_aligned(
+                    ctx,
+                    &glass.dwrite,
+                    &glass.formats.pill_primary,
+                    tr(self.config.lang, title_key),
+                    Rect {
+                        x: text_x,
+                        y: pill.y + 8.0,
+                        w: text_w,
+                        h: 21.0,
+                    },
+                    if is_active { ac.text } else { ac.dot },
+                    DWRITE_TEXT_ALIGNMENT_LEADING,
+                )?;
+                draw_text_aligned(
+                    ctx,
+                    &glass.dwrite,
+                    &glass.formats.pill_secondary,
+                    region,
+                    Rect {
+                        x: text_x,
+                        y: pill.y + 27.0,
+                        w: text_w,
+                        h: 19.0,
+                    },
+                    pal.ink_secondary,
+                    DWRITE_TEXT_ALIGNMENT_LEADING,
+                )?;
+                let clock = local_clock_string();
+                draw_text_aligned(
+                    ctx,
+                    &glass.dwrite,
+                    &glass.formats.pill_secondary,
+                    &clock,
+                    Rect {
+                        x: pill.x + pill.w - 64.0,
+                        y: pill.y,
+                        w: 48.0,
+                        h: pill.h,
+                    },
+                    pal.ink_secondary,
+                    DWRITE_TEXT_ALIGNMENT_TRAILING,
+                )?;
+                return Ok(());
+            }
         }
 
         if let Some((ref msg, _)) = self.toast {
@@ -3992,8 +4113,17 @@ fn draw_pill_shell(
         radiusX: radius,
         radiusY: radius,
     };
-    let alert_rim =
-        state.config.lang == Lang::Uk && state.alerts.snapshot.status == AlertStatus::Active;
+    let banner_status = if state.config.lang == Lang::Uk {
+        state
+            .alert_banner
+            .as_ref()
+            .map(|(is_active, _, _)| if *is_active { AlertStatus::Active } else { AlertStatus::Clear })
+    } else {
+        None
+    };
+    let alert_rim = banner_status.is_some()
+        || (state.config.lang == Lang::Uk && state.alerts.snapshot.status == AlertStatus::Active);
+    let rim_status = banner_status.unwrap_or(AlertStatus::Active);
     let is_light = state.config.theme == ThemeId::Frost;
     let alert_pulse = if alert_rim {
         let t = state.start_time.elapsed().as_secs_f32();
@@ -4001,7 +4131,7 @@ fn draw_pill_shell(
     } else {
         0.0
     };
-    let alert_ac = alert_palette(state.config.theme, AlertStatus::Active, pal);
+    let alert_ac = alert_palette(state.config.theme, rim_status, pal);
 
     match style {
         DesignStyle::Material => {
