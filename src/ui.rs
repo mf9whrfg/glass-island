@@ -904,6 +904,7 @@ impl AppState {
         let pill = self.current_pill_rect();
         let radius = self.motion.radius.value.min(pill.h * 0.5);
         let pal = self.pal();
+        glass.set_backdrop_clear(self.config.design_style == DesignStyle::LiquidGlass);
         glass.update_pill_geometry(pill.x, pill.y, pill.w, pill.h, radius);
         glass.begin_draw();
 
@@ -4441,19 +4442,19 @@ fn draw_pill_shell(
         DesignStyle::LiquidGlass => {}
     }
 
-    // Native HostBackdropBrush + subtle ambient shadow + optical refraction rim
-    // (no heavy opaque scrim blocking desktop blur, and padding in glass.rs prevents clipping).
+    // Liquid Glass: crystal-clear transparent center with a raised 3D refractive bevel
+    // around the perimeter so light bends visibly along the curved edges.
     for (expand, dy, alpha) in [
-        (9.0f32, 5.5f32, pal.shadow_alpha * 0.45),
-        (4.5, 3.0, pal.shadow_alpha * 0.72),
-        (1.5, 1.2, pal.shadow_alpha * 0.55),
+        (10.0f32, 6.0f32, pal.shadow_alpha * 0.40),
+        (5.0, 3.2, pal.shadow_alpha * 0.65),
+        (1.6, 1.4, pal.shadow_alpha * 0.48),
     ] {
         let sr = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
                 left: pill.x - expand,
-                top: pill.y - expand * 0.25 + dy,
+                top: pill.y - expand * 0.2 + dy,
                 right: pill.x + pill.w + expand,
-                bottom: pill.y + pill.h + expand * 0.8 + dy,
+                bottom: pill.y + pill.h + expand * 0.85 + dy,
             },
             radiusX: radius + expand * 0.75,
             radiusY: radius + expand * 0.75,
@@ -4464,18 +4465,71 @@ fn draw_pill_shell(
         }
     }
 
-    let body_alpha = if has_live_backdrop {
-        pal.glass_alpha_live
-    } else {
-        pal.glass_alpha_fallback
-    };
     let (r, g, b) = pal.glass_rgb;
-    let body_brush = solid_brush(ctx, theme::c(r, g, b, body_alpha))?;
-    unsafe {
-        ctx.FillRoundedRectangle(&rr, &body_brush);
+    let is_expanded = state.mode == IslandMode::Expanded;
+    if has_live_backdrop {
+        // Near-transparent center, gently thickening toward the curved outer rim.
+        let center_a = if is_expanded {
+            if is_light { 0.34 } else { 0.22 }
+        } else if is_light {
+            0.12
+        } else {
+            0.06
+        };
+        let edge_a = if is_expanded {
+            if is_light { 0.50 } else { 0.36 }
+        } else if is_light {
+            0.30
+        } else {
+            0.22
+        };
+        let lens_body = radial_brush(
+            ctx,
+            D2D_POINT_2F {
+                x: pill.x + pill.w * 0.5,
+                y: pill.y + pill.h * 0.5,
+            },
+            pill.w * 0.56,
+            pill.h * 0.62,
+            &[
+                D2D1_GRADIENT_STOP {
+                    position: 0.0,
+                    color: theme::c(r, g, b, center_a),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 0.68,
+                    color: theme::c(r, g, b, center_a * 1.15),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 1.0,
+                    color: theme::c(r, g, b, edge_a),
+                },
+            ],
+        )?;
+        unsafe {
+            ctx.FillRoundedRectangle(&rr, &lens_body);
+        }
+    } else {
+        let body_brush = solid_brush(ctx, theme::c(r, g, b, pal.glass_alpha_fallback))?;
+        unsafe {
+            ctx.FillRoundedRectangle(&rr, &body_brush);
+        }
     }
 
-    let meniscus = linear_brush(
+    // Raised 3D refractive edge wall: thick luminous optical bevel hugging only the edges
+    // while keeping the interior crystal clear.
+    let bevel_inset = 2.4f32;
+    let bevel_rr = D2D1_ROUNDED_RECT {
+        rect: D2D_RECT_F {
+            left: pill.x + bevel_inset,
+            top: pill.y + bevel_inset,
+            right: pill.x + pill.w - bevel_inset,
+            bottom: pill.y + pill.h - bevel_inset,
+        },
+        radiusX: (radius - bevel_inset).max(2.0),
+        radiusY: (radius - bevel_inset).max(2.0),
+    };
+    let bevel_wall = linear_brush(
         ctx,
         D2D_POINT_2F {
             x: pill.x,
@@ -4488,24 +4542,96 @@ fn draw_pill_shell(
         &[
             D2D1_GRADIENT_STOP {
                 position: 0.0,
-                color: pal.meniscus_top,
+                color: theme::c(1.0, 1.0, 1.0, if is_light { 0.68 } else { 0.36 }),
             },
             D2D1_GRADIENT_STOP {
-                position: 0.28,
-                color: theme::with_alpha(pal.meniscus_top, 0.02),
+                position: 0.22,
+                color: theme::c(0.82, 0.94, 1.0, if is_light { 0.14 } else { 0.08 }),
             },
             D2D1_GRADIENT_STOP {
-                position: 0.85,
-                color: theme::with_alpha(pal.meniscus_bottom, pal.meniscus_bottom.a * 0.5),
+                position: 0.55,
+                color: theme::c(1.0, 1.0, 1.0, 0.01),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 0.84,
+                color: theme::with_alpha(pal.accent, if is_light { 0.14 } else { 0.12 }),
             },
             D2D1_GRADIENT_STOP {
                 position: 1.0,
-                color: pal.meniscus_bottom,
+                color: theme::with_alpha(pal.meniscus_bottom, if is_light { 0.48 } else { 0.28 }),
             },
         ],
     )?;
+
+    // Inner optical step line defining the physical thickness of the elevated glass button.
+    let step_inset = 4.8f32;
+    let step_rr = D2D1_ROUNDED_RECT {
+        rect: D2D_RECT_F {
+            left: pill.x + step_inset,
+            top: pill.y + step_inset,
+            right: pill.x + pill.w - step_inset,
+            bottom: pill.y + pill.h - step_inset,
+        },
+        radiusX: (radius - step_inset).max(2.0),
+        radiusY: (radius - step_inset).max(2.0),
+    };
+    let step_brush = linear_brush(
+        ctx,
+        D2D_POINT_2F {
+            x: pill.x,
+            y: pill.y,
+        },
+        D2D_POINT_2F {
+            x: pill.x,
+            y: pill.y + pill.h,
+        },
+        &[
+            D2D1_GRADIENT_STOP {
+                position: 0.0,
+                color: theme::c(0.0, 0.0, 0.0, if is_light { 0.10 } else { 0.18 }),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 0.5,
+                color: theme::c(0.0, 0.0, 0.0, 0.0),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 1.0,
+                color: theme::c(1.0, 1.0, 1.0, if is_light { 0.26 } else { 0.14 }),
+            },
+        ],
+    )?;
+
+    // Subtle chromatic dispersion split along the curved edge.
+    let chroma_brush = linear_brush(
+        ctx,
+        D2D_POINT_2F {
+            x: pill.x,
+            y: pill.y,
+        },
+        D2D_POINT_2F {
+            x: pill.x + pill.w,
+            y: pill.y + pill.h,
+        },
+        &[
+            D2D1_GRADIENT_STOP {
+                position: 0.0,
+                color: theme::c(0.58, 0.90, 1.0, if is_light { 0.30 } else { 0.22 }),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 0.5,
+                color: theme::c(1.0, 1.0, 1.0, 0.0),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 1.0,
+                color: theme::c(1.0, 0.80, 0.62, if is_light { 0.22 } else { 0.16 }),
+            },
+        ],
+    )?;
+
     unsafe {
-        ctx.FillRoundedRectangle(&rr, &meniscus);
+        ctx.DrawRoundedRectangle(&bevel_rr, &bevel_wall, 3.4, None);
+        ctx.DrawRoundedRectangle(&bevel_rr, &chroma_brush, 1.1, None);
+        ctx.DrawRoundedRectangle(&step_rr, &step_brush, 0.9, None);
     }
 
     if state.motion.hover.value > 0.02 {
@@ -4515,8 +4641,8 @@ fn draw_pill_shell(
                 x: state.cursor_x,
                 y: state.cursor_y,
             },
-            pill.w * 0.44,
-            pill.h * 0.88,
+            pill.w * 0.40,
+            pill.h * 0.82,
             &[
                 D2D1_GRADIENT_STOP {
                     position: 0.0,

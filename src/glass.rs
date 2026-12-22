@@ -196,7 +196,9 @@ pub struct GlassEngine {
     _target: DesktopWindowTarget,
     _root: ContainerVisual,
     backdrop_visual: Option<SpriteVisual>,
+    backdrop_clear_visual: Option<SpriteVisual>,
     backdrop_clip_geo: Option<CompositionRoundedRectangleGeometry>,
+    backdrop_clear_mode: bool,
     _ui_visual: SpriteVisual,
 
     swap_chain: IDXGISwapChain1,
@@ -270,14 +272,18 @@ impl GlassEngine {
         })?;
         target.SetRoot(&root)?;
 
-        // Try building a live blurred HostBackdropBrush; fall back gracefully if unavailable (e.g. RDP).
-        let (backdrop_visual, backdrop_clip_geo, has_live_backdrop) =
-            match setup_backdrop_visual(&compositor, canvas_w_dip, canvas_h_dip) {
-                Ok((vis, geo)) => {
-                    let _ = root.Children()?.InsertAtTop(&vis);
-                    (Some(vis), Some(geo), true)
+        // Build two native HostBackdropBrush visuals sharing one rounded clip geometry:
+        // - frosted (sigma 26.0) for Material / Spatial
+        // - crystal-clear (sigma 3.5) for Liquid Glass transparent center with refractive edges
+        let (backdrop_visual, backdrop_clear_visual, backdrop_clip_geo, has_live_backdrop) =
+            match setup_backdrop_visuals(&compositor, canvas_w_dip, canvas_h_dip) {
+                Ok((frosted, clear, geo)) => {
+                    let _ = frosted.SetIsVisible(false);
+                    let _ = root.Children()?.InsertAtTop(&frosted);
+                    let _ = root.Children()?.InsertAtTop(&clear);
+                    (Some(frosted), Some(clear), Some(geo), true)
                 }
-                Err(_) => (None, None, false),
+                Err(_) => (None, None, None, false),
             };
 
         let comp_interop: ICompositorInterop = compositor.cast()?;
@@ -300,7 +306,9 @@ impl GlassEngine {
             _target: target,
             _root: root,
             backdrop_visual,
+            backdrop_clear_visual,
             backdrop_clip_geo,
+            backdrop_clear_mode: true,
             _ui_visual: ui_visual,
             swap_chain,
             d2d_ctx,
@@ -363,6 +371,19 @@ impl GlassEngine {
         }
     }
 
+    pub fn set_backdrop_clear(&mut self, clear: bool) {
+        if self.backdrop_clear_mode == clear {
+            return;
+        }
+        self.backdrop_clear_mode = clear;
+        if let Some(ref vis) = self.backdrop_visual {
+            let _ = vis.SetIsVisible(!clear);
+        }
+        if let Some(ref vis) = self.backdrop_clear_visual {
+            let _ = vis.SetIsVisible(clear);
+        }
+    }
+
     pub fn hide_region(&mut self) {
         self.last_rgn = (0, 0, 0, 0, 0);
         unsafe {
@@ -372,11 +393,17 @@ impl GlassEngine {
         if let Some(ref vis) = self.backdrop_visual {
             let _ = vis.SetIsVisible(false);
         }
+        if let Some(ref vis) = self.backdrop_clear_visual {
+            let _ = vis.SetIsVisible(false);
+        }
     }
 
     pub fn show_backdrop(&self) {
         if let Some(ref vis) = self.backdrop_visual {
-            let _ = vis.SetIsVisible(true);
+            let _ = vis.SetIsVisible(!self.backdrop_clear_mode);
+        }
+        if let Some(ref vis) = self.backdrop_clear_visual {
+            let _ = vis.SetIsVisible(self.backdrop_clear_mode);
         }
     }
 
@@ -413,29 +440,38 @@ impl GlassEngine {
     }
 }
 
-fn setup_backdrop_visual(
+fn setup_backdrop_visuals(
     compositor: &Compositor,
     w: f32,
     h: f32,
-) -> windows::core::Result<(SpriteVisual, CompositionRoundedRectangleGeometry)> {
+) -> windows::core::Result<(SpriteVisual, SpriteVisual, CompositionRoundedRectangleGeometry)> {
     let host_brush = compositor.CreateHostBackdropBrush()?;
-    // Native Windows HostBackdropBrush with smooth Gaussian blur so real desktop content
-    // refracts softly through the translucent pill without any fake opaque scrim.
-    let effect: IGraphicsEffect = BlurEffect::new(26.0)?.into();
-    let factory = compositor.CreateEffectFactory(&effect)?;
-    let blur_brush = factory.CreateBrush()?;
-    blur_brush.SetSourceParameter(&HSTRING::from("source"), &host_brush)?;
-
     let geo = compositor.CreateRoundedRectangleGeometry()?;
     geo.SetSize(Vector2 { X: 224.0, Y: 34.0 })?;
     geo.SetCornerRadius(Vector2 { X: 17.0, Y: 17.0 })?;
-    let clip = compositor.CreateGeometricClipWithGeometry(&geo)?;
 
-    let vis = compositor.CreateSpriteVisual()?;
-    vis.SetSize(Vector2 { X: w, Y: h })?;
-    vis.SetBrush(&blur_brush)?;
-    vis.SetClip(&clip)?;
-    Ok((vis, geo))
+    let frosted_effect: IGraphicsEffect = BlurEffect::new(26.0)?.into();
+    let frosted_factory = compositor.CreateEffectFactory(&frosted_effect)?;
+    let frosted_brush = frosted_factory.CreateBrush()?;
+    frosted_brush.SetSourceParameter(&HSTRING::from("source"), &host_brush)?;
+    let frosted_clip = compositor.CreateGeometricClipWithGeometry(&geo)?;
+    let frosted_vis = compositor.CreateSpriteVisual()?;
+    frosted_vis.SetSize(Vector2 { X: w, Y: h })?;
+    frosted_vis.SetBrush(&frosted_brush)?;
+    frosted_vis.SetClip(&frosted_clip)?;
+
+    // Subtle crystal blur (sigma 3.5) keeps desktop details clearly visible through Liquid Glass.
+    let clear_effect: IGraphicsEffect = BlurEffect::new(3.5)?.into();
+    let clear_factory = compositor.CreateEffectFactory(&clear_effect)?;
+    let clear_brush = clear_factory.CreateBrush()?;
+    clear_brush.SetSourceParameter(&HSTRING::from("source"), &host_brush)?;
+    let clear_clip = compositor.CreateGeometricClipWithGeometry(&geo)?;
+    let clear_vis = compositor.CreateSpriteVisual()?;
+    clear_vis.SetSize(Vector2 { X: w, Y: h })?;
+    clear_vis.SetBrush(&clear_brush)?;
+    clear_vis.SetClip(&clear_clip)?;
+
+    Ok((frosted_vis, clear_vis, geo))
 }
 
 fn create_d3d_device() -> windows::core::Result<ID3D11Device> {
